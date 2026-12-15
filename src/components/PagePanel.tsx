@@ -1,8 +1,8 @@
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -15,15 +15,15 @@ import type {
   PagePosition,
 } from '../../shared/types';
 import {
-  CHROME_HEIGHT,
-  PAGE_WIDTH,
+  CARD_HEIGHT,
+  CARD_WIDTH,
+  RAIL_GAP,
   RAIL_WIDTH,
-  TAG_GAP,
   TAG_HEIGHT,
   TAG_WIDTH,
 } from '../../shared/types';
 import { chromeUrlParts } from '../../shared/url';
-import { railTags } from '../lib/layout';
+import { cardHeightForData, mappedLinkIds, railLayout } from '../lib/layout';
 import type { TargetLookup } from '../lib/mapState';
 import { Icon, Spinner, type IconName } from './Icons';
 import { PagePreview } from './PagePreview';
@@ -32,14 +32,14 @@ interface PagePanelProps {
   page: MappedPage;
   position: PagePosition;
   selected: boolean;
+  expanded: boolean;
   targets: TargetLookup;
   onSelect: (id: string) => void;
   onOpenLink: (page: MappedPage, link: PageLink) => void;
-  onPanelHeight: (id: string, height: number) => void;
+  onToggleExpand: (id: string) => void;
 }
 
 interface SourcePoint {
-  linkId: number;
   x: number;
   y: number;
 }
@@ -128,12 +128,14 @@ function ErrorCard({ page }: { page: MappedPage }) {
   return (
     <div className="error-card">
       <div className="error-icon" aria-hidden="true">
-        <Icon name={meta.icon} size={22} />
+        <Icon name={meta.icon} size={17} />
       </div>
       <div className="error-kicker">Page not mapped</div>
       <h3 className="error-title">{meta.title}</h3>
       <p className="error-message">{page.error?.message ?? 'Webmapper could not read this page.'}</p>
-      <div className="error-url">{page.url}</div>
+      <div className="error-url" title={page.url}>
+        {page.url}
+      </div>
       <p className="error-foot">{meta.foot}</p>
     </div>
   );
@@ -143,65 +145,88 @@ function PagePanelComponent({
   page,
   position,
   selected,
+  expanded,
   targets,
   onSelect,
   onOpenLink,
-  onPanelHeight,
+  onToggleExpand,
 }: PagePanelProps) {
   const frameRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
-  const [panelHeight, setPanelHeight] = useState(position.height);
-  const [sources, setSources] = useState<SourcePoint[]>([]);
-  const data = page.data;
+  const [sources, setSources] = useState<Record<number, SourcePoint>>({});
+  const [hotLinkId, setHotLinkId] = useState<number | null>(null);
+  const data = page.status === 'ok' ? page.data : undefined;
+  const cardHeight = data ? cardHeightForData(data, expanded) : CARD_HEIGHT;
 
-  // Measure the untransformed panel height. getBoundingClientRect would include
-  // the canvas zoom, so offsetHeight is used instead.
-  useEffect(() => {
-    const frame = frameRef.current;
-    if (!frame) return;
+  const mappedIds = useMemo(() => {
+    if (!data) return new Set<number>();
+    return mappedLinkIds(data, targets.mapped);
+  }, [data, targets.mapped]);
 
-    const report = () => {
-      const height = Math.round(frame.offsetHeight);
-      if (height <= 0) return;
-      setPanelHeight(height);
-      onPanelHeight(page.id, height);
-    };
+  const rail = useMemo(
+    () =>
+      data
+        ? railLayout(data, expanded, mappedIds)
+        : {
+            internal: [],
+            external: [],
+            internalTotal: 0,
+            externalTotal: 0,
+            internalHidden: 0,
+            externalHidden: 0,
+            internalToggleY: null,
+            externalToggleY: null,
+            internalRows: 0,
+            externalRows: 0,
+          },
+    [data, expanded, mappedIds],
+  );
 
-    report();
-    const observer = new ResizeObserver(report);
-    observer.observe(frame);
-    return () => observer.disconnect();
-  }, [page.id, onPanelHeight]);
+  const activeLinkIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const tag of rail.internal) ids.add(tag.link.id);
+    for (const tag of rail.external) ids.add(tag.link.id);
+    return ids;
+  }, [rail]);
 
   const measureSources = useCallback(() => {
+    const frame = frameRef.current;
     const sheet = sheetRef.current;
-    if (!sheet) return;
+    if (!frame || !sheet) return;
+    const frameRect = frame.getBoundingClientRect();
     const sheetRect = sheet.getBoundingClientRect();
-    const scale = sheetRect.width / PAGE_WIDTH;
+    const scale = frameRect.width / CARD_WIDTH;
     if (!(scale > 0)) return;
 
-    const next: SourcePoint[] = [];
-    const seenLinks = new Set<number>();
-    const linkElements = sheet.querySelectorAll<HTMLElement>('[data-link-id]');
-    for (const el of linkElements) {
+    const next: Record<number, SourcePoint> = {};
+    const seen = new Set<number>();
+    for (const el of sheet.querySelectorAll<HTMLElement>('[data-link-id]')) {
       const linkId = Number(el.dataset.linkId);
-      if (!Number.isInteger(linkId) || seenLinks.has(linkId)) continue;
-      const rects = Array.from(el.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
-      if (rects.length === 0) continue;
-      seenLinks.add(linkId);
-      const rect = rects[0];
-      next.push({
-        linkId,
-        x: RAIL_WIDTH + (rect.left + rect.width / 2 - sheetRect.left) / scale,
-        y: CHROME_HEIGHT + (rect.top + rect.height / 2 - sheetRect.top) / scale,
-      });
+      if (!Number.isInteger(linkId) || seen.has(linkId)) continue;
+      const rect = el.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) continue;
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      if (
+        cx < sheetRect.left - 1 ||
+        cx > sheetRect.right + 1 ||
+        cy < sheetRect.top - 1 ||
+        cy > sheetRect.bottom + 1
+      ) {
+        continue;
+      }
+      seen.add(linkId);
+      next[linkId] = {
+        x: (cx - frameRect.left) / scale,
+        y: (cy - frameRect.top) / scale,
+      };
     }
     setSources(next);
   }, []);
 
   useLayoutEffect(() => {
     if (!data) {
-      setSources([]);
+      setSources({});
       return;
     }
     measureSources();
@@ -214,85 +239,88 @@ function PagePanelComponent({
     return () => {
       cancelled = true;
     };
-  }, [data, panelHeight, measureSources]);
+  }, [data, cardHeight, expanded, measureSources]);
 
   const chrome = chromeUrlParts(page.url);
-  const tags = data ? railTags(data, panelHeight) : { internal: [], external: [] };
-
-  const tagTargets = new Map<number, { centerY: number; side: 'left' | 'right'; tipX: number }>();
-  for (const tag of tags.external) {
-    tagTargets.set(tag.link.id, { centerY: tag.centerY, side: 'left', tipX: TAG_WIDTH });
-  }
-  for (const tag of tags.internal) {
-    tagTargets.set(tag.link.id, {
-      centerY: tag.centerY,
-      side: 'right',
-      tipX: RAIL_WIDTH + PAGE_WIDTH + TAG_GAP,
-    });
-  }
+  const overlayWidth = CARD_WIDTH + RAIL_WIDTH * 2;
 
   const arrows = data
-    ? sources.flatMap((source, sourceIndex) => {
-        const link = data.links[source.linkId];
-        const target = tagTargets.get(source.linkId);
-        if (!link || !target) return [];
-        const dir = target.side === 'right' ? 1 : -1;
-        const tipX = target.tipX;
+    ? [...rail.external, ...rail.internal].flatMap((tag) => {
+        const source = sources[tag.link.id];
+        if (!source) return [];
+        const dir = tag.link.external ? -1 : 1;
+        const tipX = tag.link.external
+          ? RAIL_WIDTH - RAIL_GAP
+          : RAIL_WIDTH + CARD_WIDTH + RAIL_GAP;
         const lineEndX = tipX - dir * 6;
-        const ty = target.centerY;
-        const dx = Math.abs(lineEndX - source.x);
-        const pull = Math.max(24, Math.min(108, dx * 0.3));
-        const c1x = source.x + dir * Math.min(pull, Math.max(18, dx * 0.24));
-        const c2x = lineEndX - dir * Math.min(pull, Math.max(18, dx * 0.24));
-        const path = `M ${source.x.toFixed(1)} ${source.y.toFixed(1)} C ${c1x.toFixed(1)} ${source.y.toFixed(1)}, ${c2x.toFixed(1)} ${ty.toFixed(1)}, ${lineEndX.toFixed(1)} ${ty.toFixed(1)}`;
-        const head = `M ${tipX.toFixed(1)} ${ty.toFixed(1)} L ${(tipX - dir * 7).toFixed(1)} ${(ty - 3.5).toFixed(1)} L ${(tipX - dir * 7).toFixed(1)} ${(ty + 3.5).toFixed(1)} Z`;
+        const sx = source.x + RAIL_WIDTH;
+        const sy = source.y;
+        const ty = tag.centerY;
+        const dx = Math.abs(lineEndX - sx);
+        const pull = Math.max(3, Math.min(64, dx * 0.34));
+        const c1x = sx + dir * pull;
+        const c2x = lineEndX - dir * pull;
+        const path = `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${c1x.toFixed(1)} ${sy.toFixed(1)}, ${c2x.toFixed(1)} ${ty.toFixed(1)}, ${lineEndX.toFixed(1)} ${ty.toFixed(1)}`;
+        const head = `M ${tipX.toFixed(1)} ${ty.toFixed(1)} L ${(tipX - dir * 6.5).toFixed(1)} ${(ty - 3.2).toFixed(1)} L ${(tipX - dir * 6.5).toFixed(1)} ${(ty + 3.2).toFixed(1)} Z`;
         return [
           {
-            key: `${source.linkId}-${sourceIndex}`,
+            key: `${tag.link.id}`,
             path,
             head,
-            external: link.external,
+            sx,
+            sy,
+            external: tag.link.external,
+            linkId: tag.link.id,
           },
         ];
       })
     : [];
 
+  const hasHot = hotLinkId != null && arrows.some((arrow) => arrow.linkId === hotLinkId);
+
+  const railStyle = (centerY: number, side: 'left' | 'right'): CSSProperties => ({
+    top: centerY - TAG_HEIGHT / 2,
+    left: side === 'left' ? -RAIL_WIDTH : CARD_WIDTH + RAIL_GAP,
+    width: TAG_WIDTH,
+    height: TAG_HEIGHT,
+  });
+
   const renderTag = (link: PageLink, centerY: number, side: 'left' | 'right') => {
     const state = stateForLink(link, targets);
-    const style: CSSProperties = {
-      top: centerY - TAG_HEIGHT / 2,
-      ...(side === 'left' ? { left: -RAIL_WIDTH } : { left: PAGE_WIDTH + TAG_GAP }),
-      width: TAG_WIDTH,
-      height: TAG_HEIGHT,
-    };
     const stateIcon =
       state.status === 'fetching' ? (
-        <Spinner size={11} />
+        <Spinner size={10} />
       ) : state.status === 'mapped' ? (
-        <Icon name="check" size={11} />
+        <Icon name="check" size={10} />
       ) : state.status === 'error' ? (
-        <Icon name="alert" size={11} />
+        <Icon name="alert" size={10} />
       ) : state.status === 'queued' ? (
-        <Icon name="clock" size={11} />
+        <Icon name="clock" size={10} />
       ) : (
-        <Icon name="plus" size={11} />
+        <Icon name="plus" size={10} />
       );
 
     return (
       <button
         key={link.id}
         type="button"
-        className={`link-tag is-${link.external ? 'external' : 'internal'} is-${state.status}${selected ? ' on-selected' : ''}`}
-        style={style}
+        className={`link-tag is-${link.external ? 'external' : 'internal'} is-${state.status}${
+          hasHot && hotLinkId === link.id ? ' is-hot' : ''
+        }`}
+        style={railStyle(centerY, side)}
         title={`${link.external ? 'External' : 'Internal'} link — ${link.url}`}
         aria-label={`${link.nodeLabel}. ${link.external ? 'External' : 'Internal'} link. ${statusWord(state)}. ${link.url}`}
+        onMouseEnter={() => setHotLinkId(link.id)}
+        onMouseLeave={() => setHotLinkId((current) => (current === link.id ? null : current))}
+        onFocus={() => setHotLinkId(link.id)}
+        onBlur={() => setHotLinkId((current) => (current === link.id ? null : current))}
         onClick={(event) => {
           event.stopPropagation();
           onOpenLink(page, link);
         }}
       >
         <span className="tag-mark" aria-hidden="true">
-          <Icon name={link.external ? 'external' : 'internal'} size={11} />
+          <Icon name={link.external ? 'external' : 'internal'} size={10} />
         </span>
         <span className="tag-label">{link.nodeLabel}</span>
         <span className="tag-state" aria-hidden="true">
@@ -302,16 +330,38 @@ function PagePanelComponent({
     );
   };
 
-  const overlayWidth = PAGE_WIDTH + RAIL_WIDTH * 2;
-  const frameStyle = data ? { minHeight: Math.max(280, CHROME_HEIGHT + 56 + Math.max(tags.internal.length, tags.external.length) * 28) } : undefined;
+  const renderToggle = (side: 'left' | 'right', centerY: number, hidden: number) => {
+    const label = expanded ? 'Show fewer' : `+${hidden} more`;
+    return (
+      <button
+        key={`toggle-${side}`}
+        type="button"
+        className="tag-toggle"
+        style={railStyle(centerY, side)}
+        aria-expanded={expanded}
+        aria-label={
+          expanded
+            ? `Show fewer ${side} link tags`
+            : `Show ${hidden} more ${side} link tags`
+        }
+        onClick={(event) => {
+          event.stopPropagation();
+          setHotLinkId(null);
+          onToggleExpand(page.id);
+        }}
+      >
+        {label}
+      </button>
+    );
+  };
 
   return (
     <div
       className={`page-panel${selected ? ' is-selected' : ''}${page.status === 'error' ? ' is-error' : ''}`}
-      style={{ left: position.x, top: position.y, width: PAGE_WIDTH }}
+      style={{ left: position.x, top: position.y, width: CARD_WIDTH, height: cardHeight }}
       data-page-id={page.id}
     >
-      <div className="page-frame" ref={frameRef} style={frameStyle}>
+      <div className="page-frame" ref={frameRef} style={{ height: cardHeight }}>
         <button
           type="button"
           className="panel-chrome"
@@ -323,7 +373,7 @@ function PagePanelComponent({
           title="Select this page"
         >
           <span className="chrome-glyph" aria-hidden="true">
-            {page.status === 'error' ? <Icon name="alert" size={13} /> : chrome.host.slice(0, 1).toUpperCase()}
+            {page.status === 'error' ? <Icon name="alert" size={12} /> : chrome.host.slice(0, 1).toUpperCase()}
           </span>
           <span className="chrome-url">
             <span className="chrome-host">{chrome.host}</span>
@@ -334,17 +384,18 @@ function PagePanelComponent({
           </span>
         </button>
 
-        {page.status === 'ok' && data ? (
+        {data ? (
           <div
-            className="sheet"
+            className="sheet compact-sheet"
             ref={sheetRef}
-            onClick={(event) => {
-              const target = event.target as HTMLElement | null;
-              if (target && target.closest('a, button')) return;
-              onSelect(page.id);
-            }}
+            onClick={() => onSelect(page.id)}
           >
-            <PagePreview page={page} onOpenLink={onOpenLink} />
+            <PagePreview
+              data={data}
+              cardHeight={cardHeight}
+              expanded={expanded}
+              activeLinkIds={activeLinkIds}
+            />
           </div>
         ) : (
           <ErrorCard page={page} />
@@ -353,28 +404,40 @@ function PagePanelComponent({
 
       {data ? (
         <svg
-          className="link-arrows"
+          className={`link-arrows${hasHot ? ' has-hot' : ''}`}
           style={{ left: -RAIL_WIDTH, top: 0 }}
           width={overlayWidth}
-          height={panelHeight}
-          viewBox={`0 0 ${overlayWidth} ${panelHeight}`}
+          height={cardHeight}
+          viewBox={`0 0 ${overlayWidth} ${cardHeight}`}
           aria-hidden="true"
           focusable="false"
         >
           {arrows.map((arrow) => (
-            <g key={arrow.key} className={`link-arrow ${arrow.external ? 'is-external' : 'is-internal'}`}>
+            <g
+              key={arrow.key}
+              className={`link-arrow ${arrow.external ? 'is-external' : 'is-internal'}${
+                hasHot && hotLinkId === arrow.linkId ? ' is-hot' : ''
+              }`}
+            >
               <path d={arrow.path} />
               <path d={arrow.head} className="link-arrow-head" />
+              <circle cx={arrow.sx} cy={arrow.sy} r="2.4" className="arrow-origin" />
             </g>
           ))}
         </svg>
       ) : null}
 
       {data
-        ? tags.external.map((tag) => renderTag(tag.link, tag.centerY, 'left'))
+        ? rail.external.map((tag) => renderTag(tag.link, tag.centerY, 'left'))
         : null}
       {data
-        ? tags.internal.map((tag) => renderTag(tag.link, tag.centerY, 'right'))
+        ? rail.internal.map((tag) => renderTag(tag.link, tag.centerY, 'right'))
+        : null}
+      {data && rail.externalToggleY != null
+        ? renderToggle('left', rail.externalToggleY, rail.externalHidden)
+        : null}
+      {data && rail.internalToggleY != null
+        ? renderToggle('right', rail.internalToggleY, rail.internalHidden)
         : null}
     </div>
   );
