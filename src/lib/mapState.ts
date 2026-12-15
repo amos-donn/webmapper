@@ -52,8 +52,10 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         };
       }
 
+      // Every child goes one column to the right of its parent, internal or
+      // external. A page keeps its column for the life of the map.
       const parent = draft.parentId ? state.pages.find((page) => page.id === draft.parentId) : null;
-      const col = draft.parentId && parent ? parent.col + (draft.viaExternal ? -1 : 1) : 0;
+      const col = draft.parentId && parent ? parent.col + 1 : 0;
       const newPage: MappedPage = { ...draft, order: state.pages.length, col };
 
       const newAliases = new Set(newPage.aliases);
