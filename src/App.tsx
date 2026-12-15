@@ -109,7 +109,7 @@ export default function App() {
   const busyRef = useRef(false);
   const runIdRef = useRef(0);
   const limitNotifiedRef = useRef(false);
-  const [heights, setHeights] = useState<Record<string, number>>({});
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [sheetOpen, setSheetOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -140,11 +140,12 @@ export default function App() {
     [],
   );
 
-  const updatePanelHeight = useCallback((id: string, height: number) => {
-    setHeights((prev) => {
-      const current = prev[id];
-      if (current !== undefined && Math.abs(current - height) < 1) return prev;
-      return { ...prev, [id]: height };
+  const toggleExpanded = useCallback((id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
   }, []);
 
@@ -248,20 +249,18 @@ export default function App() {
     busyRef.current = true;
     setBusy({ url: canonicalUrlKey(normalized), root: true });
     dispatch({ type: 'reset' });
-    setHeights({});
+    setExpandedIds(new Set());
     setSheetOpen(false);
 
-    const draft = await loadPage(
+    // Only map the page the user asked for. Crawling starts only when the
+    // user selects Crawl, never as a side effect of Map.
+    await loadPage(
       normalized,
       null,
       { linkId: null, viaExternal: false, selectSheet: false },
       runId,
       true,
     );
-    if (runIdRef.current !== runId || !draft) return;
-    if (draft.status === 'ok' && draft.data?.links.some((link) => !link.external)) {
-      setPlaying(true);
-    }
   };
 
   const canCrawl = map.pages.length > 0 && map.pages.length < MAX_PAGES && map.queue.length > 0;
@@ -353,7 +352,10 @@ export default function App() {
     focusPage(pageId);
   };
 
-  const positions = useMemo(() => layoutPages(map.pages, heights), [map.pages, heights]);
+  const positions = useMemo(
+    () => layoutPages(map.pages, expandedIds),
+    [map.pages, expandedIds],
+  );
 
   const targets = useMemo<TargetLookup>(() => {
     const mapped = new Map<string, { pageId: string; status: 'ok' | 'error' }>();
@@ -404,6 +406,7 @@ export default function App() {
           pages={map.pages}
           positions={positions}
           selectedId={map.selectedId}
+          expandedIds={expandedIds}
           targets={targets}
           focusRequest={focusRequest}
           rootBusyUrl={busy?.root ? busy.url : null}
@@ -411,7 +414,7 @@ export default function App() {
           onDismissNotice={dismissNotice}
           onSelectPage={handleSelectPage}
           onOpenLink={handleOpenLink}
-          onPanelHeight={updatePanelHeight}
+          onToggleExpand={toggleExpanded}
         />
         <SidePanel
           page={selectedPage}
