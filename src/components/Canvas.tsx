@@ -9,15 +9,17 @@ import {
 } from 'react';
 import type { MappedPage, PageLink, PagePosition } from '../../shared/types';
 import {
+  CARD_WIDTH,
   CHROME_HEIGHT,
-  PAGE_WIDTH,
   RAIL_WIDTH,
+  ROW_GAP,
 } from '../../shared/types';
 import { hostOf } from '../../shared/url';
 import {
   boundsOfPositions,
+  mappedLinkIds,
   pageBounds,
-  railTags,
+  railLayout,
   unionBounds,
   type Bounds,
 } from '../lib/layout';
@@ -29,6 +31,7 @@ interface CanvasProps {
   pages: MappedPage[];
   positions: Map<string, PagePosition>;
   selectedId: string | null;
+  expandedIds: ReadonlySet<string>;
   targets: TargetLookup;
   focusRequest: { pageId: string; nonce: number } | null;
   rootBusyUrl: string | null;
@@ -36,7 +39,7 @@ interface CanvasProps {
   onDismissNotice: () => void;
   onSelectPage: (id: string) => void;
   onOpenLink: (page: MappedPage, link: PageLink) => void;
-  onPanelHeight: (id: string, height: number) => void;
+  onToggleExpand: (id: string) => void;
 }
 
 interface Camera {
@@ -59,8 +62,12 @@ interface PinchState {
   cam: Camera;
 }
 
-const MIN_SCALE = 0.12;
+// Fit-to-view never goes below the readable minimum. Manual zoom may go a
+// little lower on purpose, and the scale readout appears while it is changed.
+const AUTO_MIN_SCALE = 0.55;
+const MANUAL_MIN_SCALE = 0.35;
 const MAX_SCALE = 1.8;
+const SCALE_READOUT_MS = 2200;
 const MINIMAP_W = 168;
 const MINIMAP_H = 112;
 const MINIMAP_PAD = 10;
@@ -69,12 +76,59 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function isBoundsVisible(bounds: Bounds, cam: Camera, width: number, height: number, margin = 12): boolean {
-  const left = bounds.x * cam.scale + cam.x;
-  const top = bounds.y * cam.scale + cam.y;
-  const right = (bounds.x + bounds.width) * cam.scale + cam.x;
-  const bottom = (bounds.y + bounds.height) * cam.scale + cam.y;
-  return left >= margin && top >= margin && right <= width - margin && bottom <= height - margin;
+function fmt(value: number): string {
+  return value.toFixed(1);
+}
+
+type Point = [number, number];
+
+function roundedPolyline(input: Point[], radius: number): string {
+  const pts = input.filter(
+    (point, index) =>
+      index === 0 ||
+      Math.abs(point[0] - input[index - 1][0]) > 0.01 ||
+      Math.abs(point[1] - input[index - 1][1]) > 0.01,
+  );
+  if (pts.length === 0) return '';
+  let d = `M ${fmt(pts[0][0])} ${fmt(pts[0][1])}`;
+  for (let index = 1; index < pts.length - 1; index += 1) {
+    const [px, py] = pts[index - 1];
+    const [cx, cy] = pts[index];
+    const [nx, ny] = pts[index + 1];
+    const v1x = px - cx;
+    const v1y = py - cy;
+    const v2x = nx - cx;
+    const v2y = ny - cy;
+    const l1 = Math.hypot(v1x, v1y);
+    const l2 = Math.hypot(v2x, v2y);
+    if (l1 < 0.01 || l2 < 0.01) {
+      d += ` L ${fmt(cx)} ${fmt(cy)}`;
+      continue;
+    }
+    const r = Math.min(radius, l1 / 2, l2 / 2);
+    const p1x = cx + (v1x / l1) * r;
+    const p1y = cy + (v1y / l1) * r;
+    const p2x = cx + (v2x / l2) * r;
+    const p2y = cy + (v2y / l2) * r;
+    d += ` L ${fmt(p1x)} ${fmt(p1y)} Q ${fmt(cx)} ${fmt(cy)} ${fmt(p2x)} ${fmt(p2y)}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${fmt(last[0])} ${fmt(last[1])}`;
+  return d;
+}
+
+function fitSpace(width: number, height: number) {
+  const compact = width < 640;
+  const sidePad = compact ? 10 : 44;
+  const topPad = compact ? 52 : 60;
+  const bottomPad = compact ? 72 : 148;
+  return {
+    sidePad,
+    topPad,
+    bottomPad,
+    usableW: Math.max(80, width - sidePad * 2),
+    usableH: Math.max(80, height - topPad - bottomPad),
+  };
 }
 
 function EmptyState() {
@@ -146,6 +200,7 @@ export function Canvas({
   pages,
   positions,
   selectedId,
+  expandedIds,
   targets,
   focusRequest,
   rootBusyUrl,
@@ -153,7 +208,7 @@ export function Canvas({
   onDismissNotice,
   onSelectPage,
   onOpenLink,
-  onPanelHeight,
+  onToggleExpand,
 }: CanvasProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const miniRef = useRef<HTMLDivElement>(null);
@@ -161,9 +216,11 @@ export function Canvas({
   const [camera, setCamera] = useState<Camera>(cameraRef.current);
   const [dragging, setDragging] = useState(false);
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+  const [showScale, setShowScale] = useState(false);
   const positionsRef = useRef(positions);
   const animRef = useRef<number | null>(null);
   const fitTimerRef = useRef<number | null>(null);
+  const scaleTimerRef = useRef<number | null>(null);
   const knownIdsRef = useRef<Set<string>>(new Set());
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const dragRef = useRef<DragState | null>(null);
@@ -208,27 +265,34 @@ export function Canvas({
     [applyCamera, stopAnim],
   );
 
+  const revealScale = useCallback(() => {
+    setShowScale(true);
+    if (scaleTimerRef.current !== null) window.clearTimeout(scaleTimerRef.current);
+    scaleTimerRef.current = window.setTimeout(() => {
+      scaleTimerRef.current = null;
+      setShowScale(false);
+    }, SCALE_READOUT_MS);
+  }, []);
+
   useEffect(
     () => () => {
       stopAnim();
       if (fitTimerRef.current !== null) window.clearTimeout(fitTimerRef.current);
+      if (scaleTimerRef.current !== null) window.clearTimeout(scaleTimerRef.current);
     },
     [stopAnim],
   );
 
+  // Fit bounds inside the usable canvas area. The result is never smaller than
+  // the readable minimum; a large map simply extends past the viewport and can
+  // be panned.
   const fitCameraFor = useCallback((bounds: Bounds, maxScale = 1): Camera => {
     const el = viewportRef.current;
     const width = el?.clientWidth || 1024;
     const height = el?.clientHeight || 700;
-    const compact = width < 640;
-    const sidePad = compact ? 16 : 44;
-    // Reserve room for the legend above and the zoom controls, minimap, and
-    // caption below so fitted pages are never hidden by canvas overlays.
-    const topPad = compact ? 52 : 60;
-    const bottomPad = compact ? 72 : 148;
-    const usableW = Math.max(80, width - sidePad * 2);
-    const usableH = Math.max(80, height - topPad - bottomPad);
-    const scale = clamp(Math.min(usableW / bounds.width, usableH / bounds.height), MIN_SCALE, maxScale);
+    const { sidePad, topPad, usableW, usableH } = fitSpace(width, height);
+    const rawScale = Math.min(usableW / bounds.width, usableH / bounds.height);
+    const scale = clamp(rawScale, AUTO_MIN_SCALE, maxScale);
     return {
       scale,
       x: sidePad + (usableW - bounds.width * scale) / 2 - bounds.x * scale,
@@ -236,26 +300,19 @@ export function Canvas({
     };
   }, []);
 
-  // Bring a single new page into view without shrinking it below preferredScale
-  // (unless its width requires that). Tall pages show their header first.
-  const followCameraFor = useCallback((pagePos: PagePosition, preferredScale: number): Camera => {
+  // Center one page at a fixed readable scale. Used when parent and child are
+  // too far apart to fit together without dropping below the minimum scale.
+  const centerOnBounds = useCallback((bounds: Bounds, scale: number): Camera => {
     const el = viewportRef.current;
     const width = el?.clientWidth || 1024;
     const height = el?.clientHeight || 700;
-    const compact = width < 640;
-    const sidePad = compact ? 16 : 44;
-    const topPad = compact ? 52 : 60;
-    const bottomPad = compact ? 72 : 148;
-    const usableW = Math.max(80, width - sidePad * 2);
-    const usableH = Math.max(80, height - topPad - bottomPad);
-    const bounds = pageBounds(pagePos);
-    const widthScale = usableW / bounds.width;
-    const scale = clamp(Math.min(preferredScale, widthScale), 0.1, 1);
-    const fullHeight = bounds.height * scale;
+    const { sidePad, topPad, usableW, usableH } = fitSpace(width, height);
+    const scaledW = bounds.width * scale;
+    const scaledH = bounds.height * scale;
     return {
       scale,
-      x: sidePad + (usableW - bounds.width * scale) / 2 - bounds.x * scale,
-      y: (fullHeight <= usableH ? topPad + (usableH - fullHeight) / 2 : topPad) - bounds.y * scale,
+      x: sidePad + (usableW - scaledW) / 2 - bounds.x * scale,
+      y: (scaledH <= usableH ? topPad + (usableH - scaledH) / 2 : topPad) - bounds.y * scale,
     };
   }, []);
 
@@ -297,7 +354,7 @@ export function Canvas({
       const rate = event.ctrlKey && Math.abs(delta) < 40 ? 0.008 : 0.0018;
       const factor = clamp(Math.exp(-delta * rate), 0.72, 1.4);
       const cam = cameraRef.current;
-      const scale = clamp(cam.scale * factor, MIN_SCALE, MAX_SCALE);
+      const scale = clamp(cam.scale * factor, MANUAL_MIN_SCALE, MAX_SCALE);
       if (Math.abs(scale - cam.scale) < 0.00001) return;
 
       const worldX = (px - cam.x) / cam.scale;
@@ -307,17 +364,20 @@ export function Canvas({
         x: px - worldX * scale,
         y: py - worldY * scale,
       });
+      revealScale();
     };
 
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [applyCamera, stopAnim]);
+  }, [applyCamera, stopAnim, revealScale]);
 
   useLayoutEffect(() => {
     positionsRef.current = positions;
   }, [positions]);
 
-  // Fit the first page, then follow new pages as they are added.
+  // Fit the first page, then fit each new page and its parent. Scale never
+  // drops below AUTO_MIN_SCALE; when two cards cannot fit together, pan to the
+  // new card at the current readable scale instead.
   const scheduleFit = useCallback((fn: () => void, delay: number) => {
     if (fitTimerRef.current !== null) window.clearTimeout(fitTimerRef.current);
     fitTimerRef.current = window.setTimeout(() => {
@@ -348,60 +408,34 @@ export function Canvas({
       if (immediate) applyCamera(fitCameraFor(immediate, 1));
       scheduleFit(() => {
         const fresh = boundsOfPositions(positionsRef.current.values());
-        if (!fresh) return;
-        animateTo(fitCameraFor(fresh, 1), 260);
-      }, 150);
+        if (fresh) animateTo(fitCameraFor(fresh, 1), 220);
+      }, 120);
       return;
     }
 
     scheduleFit(() => {
       const el = viewportRef.current;
       if (!el) return;
-      const width = el.clientWidth;
-      const height = el.clientHeight;
       const pos = positionsRef.current;
-      const cam = cameraRef.current;
-      let union: Bounds | null = null;
-      let primaryPage: MappedPage | null = null;
-
-      for (const page of newPages) {
-        const pagePos = pos.get(page.id);
-        if (!pagePos) continue;
-        const bounds = pageBounds(pagePos);
-        if (isBoundsVisible(bounds, cam, width, height, 12)) continue;
-        primaryPage = page;
-        union = union ? unionBounds(union, bounds) : bounds;
-        if (page.parentId) {
-          const parentPos = pos.get(page.parentId);
-          if (parentPos) union = union ? unionBounds(union, pageBounds(parentPos)) : pageBounds(parentPos);
-        }
-      }
-
-      if (!union || !primaryPage) return;
-      const primaryPos = pos.get(primaryPage.id);
+      const primary = newPages[newPages.length - 1];
+      const primaryPos = pos.get(primary.id);
       if (!primaryPos) return;
 
-      if (width < 640) {
-        // On a phone, fitting parent and child side by side would shrink both
-        // to noise. Keep the overview scale and move to the newest page
-        // instead. Fit-all in the controls still shows the whole map.
-        animateTo(fitCameraFor(pageBounds(primaryPos), 0.95), 380);
+      const newBounds = pageBounds(primaryPos);
+      const parentPos = primary.parentId ? pos.get(primary.parentId) : undefined;
+      const union = parentPos ? unionBounds(pageBounds(parentPos), newBounds) : newBounds;
+      const space = fitSpace(el.clientWidth, el.clientHeight);
+      const rawFit = Math.min(space.usableW / union.width, space.usableH / union.height);
+
+      if (rawFit >= AUTO_MIN_SCALE) {
+        animateTo(fitCameraFor(union, 1), 380);
         return;
       }
 
-      const unionTarget = fitCameraFor(union, 0.95);
-      if (unionTarget.scale >= 0.6) {
-        animateTo(unionTarget, 380);
-        return;
-      }
-
-      // Parent and child do not fit at a readable zoom. In the normal zoomed-in
-      // mode, open the new page at the current readable scale. If the user has
-      // zoomed out to an overview, keep that overview and just pan to the new
-      // page instead of zooming in or shrinking the map any further.
-      animateTo(followCameraFor(primaryPos, cam.scale), 380);
-    }, 130);
-  }, [pages, positions, applyCamera, animateTo, fitCameraFor, followCameraFor, scheduleFit]);
+      const scale = clamp(cameraRef.current.scale, AUTO_MIN_SCALE, 1);
+      animateTo(centerOnBounds(newBounds, scale), 380);
+    }, 90);
+  }, [pages, positions, applyCamera, animateTo, fitCameraFor, centerOnBounds, scheduleFit]);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -484,7 +518,7 @@ export function Canvas({
       const dist = Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
       const centerX = (pts[0].x + pts[1].x) / 2;
       const centerY = (pts[0].y + pts[1].y) / 2;
-      const scale = clamp(pinch.cam.scale * (dist / pinch.dist), MIN_SCALE, MAX_SCALE);
+      const scale = clamp(pinch.cam.scale * (dist / pinch.dist), MANUAL_MIN_SCALE, MAX_SCALE);
       const rect = event.currentTarget.getBoundingClientRect();
       const startPx = pinch.centerX - rect.left;
       const startPy = pinch.centerY - rect.top;
@@ -497,6 +531,7 @@ export function Canvas({
         x: currentPx - worldX * scale,
         y: currentPy - worldY * scale,
       });
+      if (Math.abs(scale - pinch.cam.scale) > 0.00001) revealScale();
       return;
     }
 
@@ -514,12 +549,13 @@ export function Canvas({
     const el = viewportRef.current;
     if (!el) return;
     const cam = cameraRef.current;
-    const scale = clamp(cam.scale * factor, MIN_SCALE, MAX_SCALE);
+    const scale = clamp(cam.scale * factor, MANUAL_MIN_SCALE, MAX_SCALE);
     if (Math.abs(scale - cam.scale) < 0.00001) return;
     const cx = el.clientWidth / 2;
     const cy = el.clientHeight / 2;
     const worldX = (cx - cam.x) / cam.scale;
     const worldY = (cy - cam.y) / cam.scale;
+    revealScale();
     animateTo({ scale, x: cx - worldX * scale, y: cy - worldY * scale }, 180);
   };
 
@@ -531,6 +567,7 @@ export function Canvas({
     const cy = el.clientHeight / 2;
     const worldX = (cx - cam.x) / cam.scale;
     const worldY = (cy - cam.y) / cam.scale;
+    revealScale();
     animateTo({ scale: 1, x: cx - worldX, y: cy - worldY }, 220);
   };
 
@@ -622,8 +659,11 @@ export function Canvas({
     }
   };
 
-  // Parent -> child connectors. They start at the outer edge of the link tag
-  // that was followed and arrive at the side of the child's header strip.
+  // Parent -> child connectors. They start at the outer edge of the followed
+  // tag and arrive at the left edge of the child card's header. Internal tags
+  // sit on the right, so their curve stays in the column gap. External tags sit
+  // on the left; their connector goes around the parent card through the row
+  // gap and the column gap, so it never crosses a card.
   const connectors: Array<{
     key: string;
     d: string;
@@ -640,45 +680,56 @@ export function Canvas({
     const childPos = positions.get(page.id);
     if (!parent || !parentPos || !childPos) continue;
 
-    let startX: number | null = null;
-    let startY: number | null = null;
+    let startX = parentPos.x + CARD_WIDTH + RAIL_WIDTH;
+    let startY = parentPos.y + CHROME_HEIGHT / 2;
+    let viaExternal = false;
 
     if (parent.status === 'ok' && parent.data) {
-      const tags = railTags(parent.data, parentPos.height);
-      const externalTag = tags.external.find((tag) => tag.link.id === page.parentLinkId);
+      const ids = mappedLinkIds(parent.data, targets.mapped);
+      const layout = railLayout(parent.data, expandedIds.has(parent.id), ids);
+      const externalTag = layout.external.find((tag) => tag.link.id === page.parentLinkId);
+      const internalTag = layout.internal.find((tag) => tag.link.id === page.parentLinkId);
       if (externalTag) {
         startX = parentPos.x - RAIL_WIDTH;
         startY = parentPos.y + externalTag.centerY;
-      } else {
-        const internalTag = tags.internal.find((tag) => tag.link.id === page.parentLinkId);
-        if (internalTag) {
-          startX = parentPos.x + PAGE_WIDTH + RAIL_WIDTH;
-          startY = parentPos.y + internalTag.centerY;
-        }
+        viaExternal = true;
+      } else if (internalTag) {
+        startX = parentPos.x + CARD_WIDTH + RAIL_WIDTH;
+        startY = parentPos.y + internalTag.centerY;
+        viaExternal = false;
       }
     }
 
-    const parentCenter = parentPos.x + PAGE_WIDTH / 2;
-    const childCenter = childPos.x + PAGE_WIDTH / 2;
-    const dir = childCenter >= parentCenter ? 1 : -1;
-
-    if (startX == null || startY == null) {
-      startX = parentCenter + dir * (PAGE_WIDTH / 2 + RAIL_WIDTH);
-      startY = parentPos.y + CHROME_HEIGHT / 2;
-    }
-
-    const tipX = childPos.x + (dir === 1 ? 0 : PAGE_WIDTH);
-    const endX = tipX - dir * 6;
+    const tipX = childPos.x;
+    const endX = tipX - 7;
     const endY = childPos.y + CHROME_HEIGHT / 2;
-    const dx = Math.abs(endX - startX);
-    const pull = Math.max(42, Math.min(170, dx * 0.42));
-    const c1x = startX + dir * pull;
-    const c2x = endX - dir * pull;
+    const head = `M ${fmt(tipX)} ${fmt(endY)} L ${fmt(tipX - 7)} ${fmt(endY - 3.4)} L ${fmt(tipX - 7)} ${fmt(endY + 3.4)} Z`;
+    let d: string;
+
+    if (viaExternal) {
+      const outsideX = parentPos.x - RAIL_WIDTH - 18;
+      const laneY = parentPos.y + parentPos.height + ROW_GAP / 2;
+      const gapX = childPos.x - RAIL_WIDTH - 18;
+      d = roundedPolyline(
+        [
+          [startX, startY],
+          [outsideX, startY],
+          [outsideX, laneY],
+          [gapX, laneY],
+          [gapX, endY],
+          [endX, endY],
+        ],
+        10,
+      );
+    } else {
+      const pull = clamp(Math.abs(endX - startX) * 0.42, 26, 110);
+      d = `M ${fmt(startX)} ${fmt(startY)} C ${fmt(startX + pull)} ${fmt(startY)}, ${fmt(endX - pull)} ${fmt(endY)}, ${fmt(endX)} ${fmt(endY)}`;
+    }
 
     connectors.push({
       key: `${parent.id}->${page.id}`,
-      d: `M ${startX.toFixed(1)} ${startY.toFixed(1)} C ${c1x.toFixed(1)} ${startY.toFixed(1)}, ${c2x.toFixed(1)} ${endY.toFixed(1)}, ${endX.toFixed(1)} ${endY.toFixed(1)}`,
-      head: `M ${tipX.toFixed(1)} ${endY.toFixed(1)} L ${(tipX - dir * 7).toFixed(1)} ${(endY - 3.4).toFixed(1)} L ${(tipX - dir * 7).toFixed(1)} ${(endY + 3.4).toFixed(1)} Z`,
+      d,
+      head,
       startX,
       startY,
       active: selectedId === page.id || selectedId === parent.id,
@@ -707,7 +758,7 @@ export function Canvas({
               <g key={connector.key} className={`page-connector${connector.active ? ' is-active' : ''}`}>
                 <path d={connector.d} />
                 <path d={connector.head} className="connector-head" />
-                <circle cx={connector.startX} cy={connector.startY} r="2.5" className="connector-dot" />
+                <circle cx={connector.startX} cy={connector.startY} r="2.4" className="connector-dot" />
               </g>
             ))}
           </svg>
@@ -721,10 +772,11 @@ export function Canvas({
                 page={page}
                 position={pos}
                 selected={page.id === selectedId}
+                expanded={expandedIds.has(page.id)}
                 targets={targets}
                 onSelect={onSelectPage}
                 onOpenLink={onOpenLink}
-                onPanelHeight={onPanelHeight}
+                onToggleExpand={onToggleExpand}
               />
             );
           })}
@@ -761,7 +813,14 @@ export function Canvas({
         <button type="button" className="ctrl-btn" onClick={() => zoomBy(0.8)} aria-label="Zoom out" title="Zoom out">
           <Icon name="minus" size={15} />
         </button>
-        <button type="button" className="ctrl-zoom" onClick={resetZoom} title="Reset zoom to 100%">
+        <button
+          type="button"
+          className={`ctrl-zoom${showScale ? '' : ' is-hidden'}`}
+          onClick={resetZoom}
+          title="Reset zoom to 100%"
+          tabIndex={showScale ? 0 : -1}
+          aria-hidden={!showScale}
+        >
           {zoomPercent}%
         </button>
         <button type="button" className="ctrl-btn" onClick={() => zoomBy(1.25)} aria-label="Zoom in" title="Zoom in">
@@ -772,8 +831,8 @@ export function Canvas({
           type="button"
           className="ctrl-btn ctrl-fit"
           onClick={fitAll}
-          aria-label="Fit all pages in view"
-          title="Fit all pages in view"
+          aria-label="Fit map in view at readable scale"
+          title="Fit map in view"
         >
           <Icon name="fit" size={15} />
         </button>
@@ -797,7 +856,7 @@ export function Canvas({
                 if (!pos) return null;
                 const x = miniGeom.offsetX + (pos.x - miniGeom.bounds.x) * miniGeom.scale;
                 const y = miniGeom.offsetY + (pos.y - miniGeom.bounds.y) * miniGeom.scale;
-                const width = Math.max(2, PAGE_WIDTH * miniGeom.scale);
+                const width = Math.max(2, CARD_WIDTH * miniGeom.scale);
                 const height = Math.max(2, pos.height * miniGeom.scale);
                 return (
                   <rect
