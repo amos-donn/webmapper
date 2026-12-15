@@ -1,16 +1,20 @@
 import type {
-  Block,
   MappedPage,
   PageData,
   PageLink,
   PagePosition,
 } from '../../shared/types';
 import {
-  CHROME_HEIGHT,
+  CARD_HEIGHT,
+  CARD_WIDTH,
   COLUMN_WIDTH,
-  PAGE_WIDTH,
+  MAX_VISIBLE_TAGS,
+  RAIL_BOTTOM,
+  RAIL_TOP,
   RAIL_WIDTH,
   ROW_GAP,
+  TAG_GAP,
+  TAG_HEIGHT,
 } from '../../shared/types';
 
 export interface Bounds {
@@ -26,63 +30,140 @@ export interface RailTag {
   centerY: number;
 }
 
-function blockEstimate(block: Block): number {
-  switch (block.type) {
-    case 'nav':
-      return 58;
-    case 'heading':
-      return block.level === 1 ? 72 : block.level === 2 ? 46 : 34;
-    case 'paragraph':
-      return block.lead ? 88 : 66;
-    case 'list':
-      return 42 + block.items.length * 30;
-    case 'cards':
-      return 26 + Math.ceil(block.items.length / 2) * 148;
-    case 'image':
-      return block.shape === 'wide' ? 236 : 148;
-    case 'code':
-      return Math.min(170, 50 + block.text.split('\n').length * 18);
-    case 'quote':
-      return 72;
-    case 'actions':
-      return 56;
-    case 'form':
-      return 56;
-    case 'table':
-      return 28 + block.rows.length * 32;
-    case 'links':
-      return 24 + Math.ceil(block.links.length / 3) * 29 + (block.title ? 20 : 0);
-    case 'footer':
-      return 82;
-    case 'divider':
-      return 24;
-    case 'note':
-      return 42;
-    default:
-      return 48;
-  }
+export interface RailLayout {
+  internal: RailTag[];
+  external: RailTag[];
+  internalTotal: number;
+  externalTotal: number;
+  internalHidden: number;
+  externalHidden: number;
+  internalToggleY: number | null;
+  externalToggleY: number | null;
+  internalRows: number;
+  externalRows: number;
 }
 
-export function minPanelHeight(data: PageData): number {
+function countSides(data: PageData): { internal: number; external: number } {
   let internal = 0;
   let external = 0;
   for (const link of data.links) {
     if (link.external) external += 1;
     else internal += 1;
   }
-  return Math.max(280, CHROME_HEIGHT + 56 + Math.max(internal, external) * 28);
+  return { internal, external };
 }
 
-export function estimatePageHeight(page: MappedPage): number {
-  if (page.status !== 'ok' || !page.data) return 300;
-  let body = 64;
-  for (const block of page.data.blocks) body += blockEstimate(block);
-  return Math.max(minPanelHeight(page.data), CHROME_HEIGHT + body);
+function toggleIsShown(side: 'internal' | 'external', internalTotal: number, externalTotal: number, expanded: boolean): boolean {
+  if (side === 'internal') return internalTotal > MAX_VISIBLE_TAGS;
+  if (externalTotal <= MAX_VISIBLE_TAGS) return false;
+  if (expanded && internalTotal > MAX_VISIBLE_TAGS) return false;
+  return true;
 }
 
+function rowCounts(data: PageData, expanded: boolean) {
+  const { internal, external } = countSides(data);
+  const internalToggle = toggleIsShown('internal', internal, external, expanded);
+  const externalToggle = toggleIsShown('external', internal, external, expanded);
+  const internalTags = expanded ? internal : Math.min(internal, MAX_VISIBLE_TAGS);
+  const externalTags = expanded ? external : Math.min(external, MAX_VISIBLE_TAGS);
+  return {
+    internal,
+    external,
+    internalToggle,
+    externalToggle,
+    internalRows: internalTags + (internalToggle ? 1 : 0),
+    externalRows: externalTags + (externalToggle ? 1 : 0),
+  };
+}
+
+/** Height of a page card. It is fixed unless the user expands the tag rails. */
+export function cardHeightForData(data: PageData, expanded: boolean): number {
+  const rows = rowCounts(data, expanded);
+  const maxRows = Math.max(rows.internalRows, rows.externalRows);
+  if (maxRows === 0) return CARD_HEIGHT;
+  return Math.max(
+    CARD_HEIGHT,
+    RAIL_TOP + maxRows * TAG_HEIGHT + (maxRows - 1) * TAG_GAP + RAIL_BOTTOM,
+  );
+}
+
+export function cardHeightFor(page: MappedPage, expanded = false): number {
+  if (page.status !== 'ok' || !page.data) return CARD_HEIGHT;
+  return cardHeightForData(page.data, expanded);
+}
+
+function visibleTagsForSide(
+  list: PageLink[],
+  expanded: boolean,
+  mappedIds?: ReadonlySet<number>,
+): PageLink[] {
+  if (expanded || list.length <= MAX_VISIBLE_TAGS) return list;
+
+  // Keep mapped links visible when the rail is collapsed, so a connector never
+  // loses its tag. Unmapped links fill the remaining rows in page order.
+  const chosen = new Set<number>();
+  if (mappedIds) {
+    for (const link of list) {
+      if (mappedIds.has(link.id)) chosen.add(link.id);
+    }
+  }
+  for (const link of list) {
+    if (chosen.size >= MAX_VISIBLE_TAGS) break;
+    chosen.add(link.id);
+  }
+  return list.filter((link) => chosen.has(link.id)).slice(0, MAX_VISIBLE_TAGS);
+}
+
+/**
+ * Tag rail geometry for one card. Collapsed rails show at most eight tags per
+ * side plus a "+N more" row. Expanded rails show every tag plus "Show fewer".
+ */
+export function railLayout(
+  data: PageData,
+  expanded: boolean,
+  mappedIds?: ReadonlySet<number>,
+): RailLayout {
+  const rows = rowCounts(data, expanded);
+  const internalLinks = data.links.filter((link) => !link.external);
+  const externalLinks = data.links.filter((link) => link.external);
+  const internalVisible = visibleTagsForSide(internalLinks, expanded, mappedIds);
+  const externalVisible = visibleTagsForSide(externalLinks, expanded, mappedIds);
+
+  const build = (list: PageLink[]): RailTag[] =>
+    list.map((link, index) => ({
+      link,
+      index,
+      centerY: RAIL_TOP + index * (TAG_HEIGHT + TAG_GAP) + TAG_HEIGHT / 2,
+    }));
+
+  const toggleY = (tagCount: number): number =>
+    RAIL_TOP + tagCount * (TAG_HEIGHT + TAG_GAP) + TAG_HEIGHT / 2;
+
+  const internal = build(internalVisible);
+  const external = build(externalVisible);
+
+  return {
+    internal,
+    external,
+    internalTotal: rows.internal,
+    externalTotal: rows.external,
+    internalHidden: rows.internal - internal.length,
+    externalHidden: rows.external - external.length,
+    internalToggleY: rows.internalToggle ? toggleY(internal.length) : null,
+    externalToggleY: rows.externalToggle ? toggleY(external.length) : null,
+    internalRows: rows.internalRows,
+    externalRows: rows.externalRows,
+  };
+}
+
+/**
+ * Simple tree layout: columns by depth, children always to the right of their
+ * parent, and cards in each column stacked with one even vertical gap. Card
+ * heights are deterministic, so two cards can never overlap.
+ */
 export function layoutPages(
   pages: MappedPage[],
-  heights: Record<string, number>,
+  expandedIds?: ReadonlySet<string>,
 ): Map<string, PagePosition> {
   const positions = new Map<string, PagePosition>();
   const columns = new Map<number, MappedPage[]>();
@@ -97,11 +178,7 @@ export function layoutPages(
   for (const [col, list] of columns) {
     let y = 0;
     for (const page of list) {
-      const measured = heights[page.id];
-      const height = Math.max(
-        200,
-        Math.round(typeof measured === 'number' && measured > 0 ? measured : estimatePageHeight(page)),
-      );
+      const height = cardHeightFor(page, Boolean(expandedIds?.has(page.id)));
       positions.set(page.id, {
         id: page.id,
         x: col * COLUMN_WIDTH,
@@ -116,27 +193,19 @@ export function layoutPages(
   return positions;
 }
 
-export function railTags(data: PageData, height: number): { internal: RailTag[]; external: RailTag[] } {
-  const internalLinks = data.links.filter((link) => !link.external);
-  const externalLinks = data.links.filter((link) => link.external);
-  const top = CHROME_HEIGHT + 26;
-  const bottom = Math.max(top + 1, height - 26);
-
-  const build = (list: PageLink[]): RailTag[] =>
-    list.map((link, index) => ({
-      link,
-      index,
-      centerY: top + ((index + 0.5) / list.length) * (bottom - top),
-    }));
-
-  return { internal: build(internalLinks), external: build(externalLinks) };
+export function mappedLinkIds(data: PageData, mapped: ReadonlyMap<string, unknown>): Set<number> {
+  const ids = new Set<number>();
+  for (const link of data.links) {
+    if (mapped.has(link.url)) ids.add(link.id);
+  }
+  return ids;
 }
 
 export function pageBounds(position: PagePosition): Bounds {
   return {
     x: position.x - RAIL_WIDTH,
     y: position.y,
-    width: PAGE_WIDTH + RAIL_WIDTH * 2,
+    width: CARD_WIDTH + RAIL_WIDTH * 2,
     height: position.height,
   };
 }
