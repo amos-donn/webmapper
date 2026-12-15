@@ -1,17 +1,24 @@
 export const MAX_PAGES = 60;
 export const MAX_LINKS_PER_PAGE = 64;
 
-// World-space geometry. The page frame is PAGE_WIDTH wide; link tags sit in
-// rails on both sides, which is why a full page footprint is wider.
-export const PAGE_WIDTH = 760;
-export const CHROME_HEIGHT = 40;
-export const TAG_WIDTH = 172;
-export const TAG_HEIGHT = 28;
-export const TAG_GAP = 18;
-export const RAIL_WIDTH = TAG_WIDTH + TAG_GAP;
-export const COLUMN_GAP = 148;
-export const COLUMN_WIDTH = PAGE_WIDTH + RAIL_WIDTH * 2 + COLUMN_GAP;
-export const ROW_GAP = 124;
+// World-space geometry. Every page is a fixed-size card; link tags sit in
+// compact rails on both sides, which is why a full card footprint is wider.
+// A full footprint (636 px) fits a 360 px phone at the 55% minimum scale.
+export const CARD_WIDTH = 348;
+export const CARD_HEIGHT = 280;
+export const CARD_INNER_WIDTH = 318;
+export const CHROME_HEIGHT = 36;
+export const MAX_VISIBLE_TAGS = 8;
+export const TAG_WIDTH = 134;
+export const TAG_HEIGHT = 22;
+export const TAG_GAP = 3;
+export const RAIL_GAP = 10;
+export const RAIL_WIDTH = TAG_WIDTH + RAIL_GAP;
+export const RAIL_TOP = 50;
+export const RAIL_BOTTOM = 8;
+export const COLUMN_GAP = 112;
+export const COLUMN_WIDTH = CARD_WIDTH + RAIL_WIDTH * 2 + COLUMN_GAP;
+export const ROW_GAP = 64;
 
 export interface LinkRef {
   linkId: number;
