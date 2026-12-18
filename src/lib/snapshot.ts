@@ -205,7 +205,6 @@ async function fetchPageInBrowser(
 
 // Large streamed NDJSON responses can be cut short by some edges. Switch large
 // pack sessions to a plain JSON response, which is reliable at the same size.
-const STREAM_POST_MAX_CHARS = 350_000;
 // Large pack sessions are sent as plain JSON. Compressing them in the browser
 // added a decompression copy inside the Worker that pushed big pages over its
 // memory limit on the final packing round.
@@ -236,7 +235,9 @@ async function driveSnapshotPacking(
     const sessionToken = current.sessionToken;
     if (!session && !sessionToken) break;
     const jsonBody = JSON.stringify(sessionToken ? { sessionToken } : { session });
-    const useStream = Boolean(onProgress) && !sessionToken && jsonBody.length <= STREAM_POST_MAX_CHARS;
+    // Plain JSON replies are more reliable than NDJSON streams at the edge for
+    // large pack sessions, so always ask for JSON here.
+    const useStream = false;
     let jsonBodyOut: BodyInit = jsonBody;
     const jsonHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
     let compressedBody: Blob | null = null;
@@ -494,7 +495,7 @@ export async function requestSnapshot(
           const snapshotPath = `/api/snapshot?url=${encodeURIComponent(key)}${advancedQuery}${forceQuery}${robotsQuery}`;
           const response = await workerFetch(snapshotPath, {
             method: 'GET',
-            headers: { Accept: onProgress ? 'application/x-ndjson' : 'application/json' },
+            headers: { Accept: 'application/json' },
             cache: 'no-store',
             signal: controller.signal,
           });
