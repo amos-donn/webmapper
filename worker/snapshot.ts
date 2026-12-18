@@ -2245,7 +2245,12 @@ try{
     Object.defineProperty(HTMLMediaElement.prototype,'src',{configurable:true,enumerable:wmNativeMediaSrc.enumerable,get:wmNativeMediaSrc.get,set:function(value){
       try{
         if(wmMediaEls.length<80&&wmMediaEls.indexOf(this)<0) wmMediaEls.push(this);
-        var mapped=assetUrl(value);
+        var rawValue=String(value);
+        var mapped=assetUrl(rawValue);
+        if(mapped===rawValue && /^https?:/i.test(rawValue)){
+          this.__wmMediaSrcRaw=rawValue;
+          return wmNativeMediaSrc.set.call(this,'data:,');
+        }
         return wmNativeMediaSrc.set.call(this,mapped);
       }catch(e){ return wmNativeMediaSrc.set.call(this,value); }
     }});
@@ -2573,12 +2578,27 @@ function rewriteAssetTree(root){
         if(picMapped!==firstUrl){ origSetAttribute.call(picImg,'src',picMapped); el.remove(); return; }
       }
     }
+    var wmAttrChanged=false;
     ['src','srcset','poster'].forEach(function(attr){
       var raw=el.getAttribute(attr);
+      var savedMedia=attr==='src'?String(el.__wmMediaSrcRaw||el.getAttribute('data-wm-media-src')||''):'';
+      if(savedMedia && (!raw || raw==='data:,')) raw=savedMedia;
       if(raw==null) return;
       var next=rewriteAssetAttr.call(el,tag,attr,raw);
-      if(next!==raw) origSetAttribute.call(el,attr,next);
+      if(next===raw && raw && /^https?:/i.test(raw) && (tag==='video'||tag==='audio'||tag==='source')){
+        try{ origSetAttribute.call(el,'data-wm-media-src',raw); }catch(e){}
+        origSetAttribute.call(el,attr,'data:,');
+        wmAttrChanged=true;
+        return;
+      }
+      if(next!==raw){ origSetAttribute.call(el,attr,next); wmAttrChanged=true; }
     });
+    if(tag==='source' && wmAttrChanged && el.parentNode){
+      var parentMedia=(el.parentNode.tagName||'').toLowerCase();
+      if(parentMedia==='video'||parentMedia==='audio'){
+        try{ el.parentNode.load(); if(el.parentNode.__wmWantsPlay){ var pmp=el.parentNode.play(); if(pmp&&typeof pmp.catch==='function') pmp.catch(function(){}); } }catch(e){}
+      }
+    }
     if(tag==='img'){
       var imgSrc=el.getAttribute('src');
       if(imgSrc && el.getAttribute('srcset')){
@@ -2591,10 +2611,13 @@ function rewriteAssetTree(root){
     }
     if(tag==='video'||tag==='audio'){
       try{
-        if(el.getAttribute('src')||el.querySelector('source')){
-          if(el.getAttribute('src')&&el.getAttribute('src').indexOf('data:')===0){ try{el.load();}catch(e){} }
-          if(el.__wmWantsPlay){ var pp=el.play(); if(pp&&typeof pp.catch==='function') pp.catch(function(){}); }
+        var hasMediaData=(el.getAttribute('src')||'').indexOf('data:')===0;
+        if(!hasMediaData && el.querySelectorAll){
+          var srcEls=el.querySelectorAll('source');
+          for(var si=0;si<srcEls.length;si++){ if((srcEls[si].getAttribute('src')||'').indexOf('data:')===0){ hasMediaData=true; break; } }
         }
+        if(hasMediaData && wmAttrChanged){ try{el.load();}catch(e){} }
+        if(hasMediaData && el.__wmWantsPlay){ var pp=el.play(); if(pp&&typeof pp.catch==='function') pp.catch(function(){}); }
       }catch(e){}
     }
     var styleAttr=el.getAttribute('style');
@@ -3830,12 +3853,7 @@ async function packHtml(
     const url = resolveHttp(raw, baseUrl.href);
     if (!url) return null;
     if (isTrackerUrl(url)) return null;
-    const mapped = ctx.assetDataUrls.get(url);
-    if (mapped) return mapped;
-    // Media is loaded on demand by the running frame, so keep its live URL
-    // in the HTML. The runtime asks the host to fetch it when it is needed.
-    if (_hint === 'media') return raw.trim();
-    return null;
+    return ctx.assetDataUrls.get(url) ?? null;
   };
 
   for (const task of preloadTasks) {
@@ -3927,9 +3945,15 @@ async function packHtml(
       const hint: ResourceKind = parentTag === 'picture' ? 'image' : 'media';
       const mapped = applyUrl(rawSrc, hint);
       if (mapped) source.setAttribute('src', mapped);
-      else if (!/^(?:data:|blob:)/i.test(rawSrc)) source.remove();
+      else if (!/^(?:data:|blob:)/i.test(rawSrc)) {
+        // Save the media address for lazy loading. Do not keep it in src, so
+        // the browser does not make a blocked request before the runtime runs.
+        const resolved = resolveHttp(rawSrc, baseUrl.href);
+        if (hint === 'media' && resolved && !isTrackerUrl(resolved)) source.setAttribute('data-wm-media-src', rawSrc);
+        source.removeAttribute('src');
+      }
     }
-    if (!source.getAttribute('src') && !source.getAttribute('srcset')) source.remove();
+    if (!source.getAttribute('src') && !source.getAttribute('srcset') && !source.getAttribute('data-wm-media-src')) source.remove();
   }
 
   for (const media of [...doc.querySelectorAll('video,audio')]) {
@@ -3943,7 +3967,11 @@ async function packHtml(
     if (rawSrc) {
       const mapped = applyUrl(rawSrc, 'media');
       if (mapped) media.setAttribute('src', mapped);
-      else if (!/^(?:data:|blob:)/i.test(rawSrc)) media.removeAttribute('src');
+      else if (!/^(?:data:|blob:)/i.test(rawSrc)) {
+        const resolved = resolveHttp(rawSrc, baseUrl.href);
+        if (resolved && !isTrackerUrl(resolved)) media.setAttribute('data-wm-media-src', rawSrc);
+        media.removeAttribute('src');
+      }
     }
   }
 
