@@ -1,0 +1,308 @@
+import { useEffect, useRef, useState } from 'react';
+import type { PageSnapshot } from '../../shared/types';
+import { frameShellUrl, injectCapturedResources, requestFramePack } from '../lib/snapshot';
+import { workerUrl } from '../lib/worker';
+import type { CapturedResources } from '../lib/snapshot';
+import { FULL_PAGE_FRAME_SOURCE, withSnapshotScrollBridge } from '../lib/scrollHtml';
+import { Spinner } from './Icons';
+
+interface SnapshotScrollViewProps {
+  snapshot: PageSnapshot;
+  title: string;
+  frameNonce: number;
+  onReady?: () => void;
+  onError?: () => void;
+  onRuntimeError?: (payload: { message?: string; heading?: string }) => void;
+  onScrollState?: (state: { canScroll: boolean; atBottom: boolean }) => void;
+}
+
+/**
+ * Run a packed snapshot in a sandboxed frame with the snapshot CSP, then lock
+ * it to Interact's "Just scroll" mode: scripts draw the page, but clicks and
+ * other controls do nothing and no live request can leave the frame.
+ */
+export function SnapshotScrollView({
+  snapshot,
+  title,
+  frameNonce,
+  onReady,
+  onError,
+  onRuntimeError,
+  onScrollState,
+}: SnapshotScrollViewProps) {
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const capturedRef = useRef<CapturedResources>({ assets: {}, scripts: {} });
+  const missingQueueRef = useRef<Map<string, string>>(new Map());
+  const missingTimerRef = useRef<number | null>(null);
+  const readyCallbackRef = useRef(onReady);
+  const errorCallbackRef = useRef(onError);
+  const runtimeErrorCallbackRef = useRef(onRuntimeError);
+  const scrollCallbackRef = useRef(onScrollState);
+  readyCallbackRef.current = onReady;
+  errorCallbackRef.current = onError;
+  runtimeErrorCallbackRef.current = onRuntimeError;
+  scrollCallbackRef.current = onScrollState;
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    setReady(false);
+    capturedRef.current = { assets: {}, scripts: {} };
+    missingQueueRef.current.clear();
+    if (missingTimerRef.current !== null) {
+      window.clearTimeout(missingTimerRef.current);
+      missingTimerRef.current = null;
+    }
+    let initSent = false;
+
+    const recordCaptured = (assetUrl: string, kind: string, dataUrl: string) => {
+      const current = capturedRef.current;
+      current.assets[assetUrl] = dataUrl;
+      if (kind === 'js' || kind === 'worker' || /\.m?js(?:[?#]|$)/i.test(assetUrl)) {
+        current.scripts[assetUrl] = dataUrl;
+      }
+      return dataUrl;
+    };
+
+    const replyCapture = (payload: Record<string, unknown>) => {
+      try {
+        frameRef.current?.contentWindow?.postMessage(
+          { source: 'webmapper-host', type: 'capture-result', ...payload },
+          '*',
+        );
+      } catch {
+        // The runtime keeps waiting until its own timeout.
+      }
+    };
+
+    const queueMissing = (url: string, kind: string) => {
+      if (!url || snapshot.packMode !== 'advanced') return;
+      const queue = missingQueueRef.current;
+      if (queue.size >= 80 || queue.has(url)) return;
+      queue.set(url, kind);
+      if (missingTimerRef.current !== null) return;
+      missingTimerRef.current = window.setTimeout(() => {
+        missingTimerRef.current = null;
+        const entries = [...queue.entries()];
+        queue.clear();
+        void (async () => {
+          for (let index = 0; index < entries.length; index += 8) {
+            const batch = entries.slice(index, index + 8);
+            try {
+              const response = await fetch(workerUrl('/api/fetch-assets'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                cache: 'no-store',
+                body: JSON.stringify({
+                  pageUrl: snapshot.url,
+                  items: batch.map(([url, itemKind]) => ({ url, kind: itemKind })),
+                }),
+              });
+              const result = (await response.json()) as {
+                ok?: boolean;
+                results?: Array<{ url?: string; dataUrl?: string }>;
+              };
+              const assets: Record<string, string> = {};
+              if (result && Array.isArray(result.results)) {
+                for (const item of result.results) {
+                  if (item && typeof item.url === 'string' && typeof item.dataUrl === 'string') {
+                    assets[item.url] = item.dataUrl;
+                  }
+                }
+              }
+              for (const [url, itemKind] of batch) {
+                if (assets[url]) recordCaptured(url, itemKind, assets[url]);
+              }
+              if (Object.keys(assets).length > 0) {
+                frameRef.current?.contentWindow?.postMessage(
+                  { source: 'webmapper-host', type: 'provide-assets', assets },
+                  '*',
+                );
+              }
+            } catch {
+              // Missing side assets stay as placeholders; the frame cannot use the live network.
+            }
+          }
+        })();
+      }, 80);
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      const frame = frameRef.current;
+      if (!frame || event.source !== frame.contentWindow) return;
+      const data = event.data as Record<string, unknown> | null;
+      if (!data) return;
+
+      if (data.source === 'webmapper-snapshot-shell' && data.type === 'shell-ready') {
+        if (initSent) return;
+        initSent = true;
+        try {
+          const html = withSnapshotScrollBridge(
+            injectCapturedResources(snapshot.html, capturedRef.current),
+          );
+          frame.contentWindow?.postMessage({ source: 'webmapper-host', type: 'init', html }, '*');
+        } catch {
+          errorCallbackRef.current?.();
+        }
+        return;
+      }
+
+      if (data.source === FULL_PAGE_FRAME_SOURCE && data.type === 'metrics') {
+        scrollCallbackRef.current?.({
+          canScroll: data.canScroll === true,
+          atBottom: data.atBottom === true,
+        });
+        return;
+      }
+
+      if (data.source !== 'webmapper-snapshot-frame') return;
+
+      if (data.type === 'ready') {
+        setReady(true);
+        readyCallbackRef.current?.();
+        try {
+          frame.contentWindow?.postMessage(
+            { source: 'webmapper-host', type: 'set-mode', mode: 'scroll' },
+            '*',
+          );
+        } catch {
+          // The runtime stays non-interactive without pointer locks only if it cannot start.
+        }
+        return;
+      }
+
+      if (data.type === 'shell-error') {
+        errorCallbackRef.current?.();
+        return;
+      }
+
+      if (data.type === 'site-error') {
+        runtimeErrorCallbackRef.current?.({
+          ...(typeof data.message === 'string' ? { message: data.message } : {}),
+          ...(typeof data.heading === 'string' ? { heading: data.heading } : {}),
+        });
+        return;
+      }
+
+      if (data.type === 'frame-request') {
+        const id = data.id;
+        const frameUrl = typeof data.url === 'string' ? data.url : '';
+        const reply = (payload: Record<string, unknown>) => {
+          try {
+            frame.contentWindow?.postMessage(
+              { source: 'webmapper-host', type: 'frame-result', id, ...payload },
+              '*',
+            );
+          } catch {
+            // The runtime timeout shows the plain error card.
+          }
+        };
+        if ((typeof id !== 'number' && typeof id !== 'string') || !frameUrl) {
+          reply({ ok: false, reason: 'invalid' });
+          return;
+        }
+        void requestFramePack(snapshot.url, frameUrl, snapshot.packMode === 'advanced').then((result) => {
+          reply(result.ok ? { ok: true, html: result.html } : { ok: false, reason: result.reason || 'fetch-error' });
+        });
+        return;
+      }
+
+      if (data.type === 'live-request') {
+        // The Map full-page view has no live network. Reject the page script's
+        // request right away instead of leaving it waiting for the timeout.
+        const id = typeof data.id === 'number' ? data.id : 0;
+        try {
+          frame.contentWindow?.postMessage(
+            { source: 'webmapper-host', type: 'live-result', id, ok: false },
+            '*',
+          );
+        } catch {
+          // The runtime timeout still clears the request.
+        }
+        return;
+      }
+
+      if (data.type === 'capture-request') {
+        const id = typeof data.id === 'number' ? data.id : 0;
+        const rawUrl = typeof data.url === 'string' ? data.url : '';
+        const kind = typeof data.kind === 'string' ? data.kind : 'data';
+        if (!id || !rawUrl || snapshot.packMode !== 'advanced') {
+          replyCapture({ id, ok: false });
+          return;
+        }
+        const existing = capturedRef.current.assets[rawUrl];
+        if (existing) {
+          replyCapture({ id, ok: true, url: rawUrl, kind, dataUrl: existing });
+          return;
+        }
+        void (async () => {
+          let dataUrl: string | undefined;
+          try {
+            const response = await fetch(workerUrl('/api/fetch-assets'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              cache: 'no-store',
+              body: JSON.stringify({
+                pageUrl: snapshot.url,
+                items: [{ url: rawUrl, kind: kind === 'worker' ? 'js' : kind }],
+              }),
+            });
+            const result = (await response.json()) as {
+              ok?: boolean;
+              results?: Array<{ url?: string; dataUrl?: string }>;
+            };
+            const found =
+              result && Array.isArray(result.results) ? result.results[0]?.dataUrl : undefined;
+            if (typeof found === 'string' && found.length > 0) {
+              dataUrl = recordCaptured(rawUrl, kind, found);
+            }
+          } catch {
+            dataUrl = undefined;
+          }
+          if (dataUrl) replyCapture({ id, ok: true, url: rawUrl, kind, dataUrl });
+          else replyCapture({ id, ok: false });
+        })();
+        return;
+      }
+
+      if (data.type === 'missing-asset') {
+        const url = typeof data.url === 'string' ? data.url : '';
+        const kind = typeof data.kind === 'string' ? data.kind : 'image';
+        if (url) queueMissing(url, kind);
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      if (missingTimerRef.current !== null) {
+        window.clearTimeout(missingTimerRef.current);
+        missingTimerRef.current = null;
+      }
+      missingQueueRef.current.clear();
+    };
+  }, [snapshot]);
+
+  return (
+    <div
+      className="full-page-snapshot-frame"
+      data-full-page-snapshot-frame="true"
+      data-full-page-frame-ready={ready ? 'true' : 'false'}
+    >
+      <iframe
+        ref={frameRef}
+        className="full-page-snapshot-iframe"
+        title={`Full page: ${title}`}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        src={frameShellUrl(snapshot.url, frameNonce)}
+        data-full-page-frame="true"
+      />
+      {!ready ? (
+        <div className="interact-frame-wait" role="status" aria-live="polite">
+          <Spinner size={18} />
+          <span>Starting the packed page…</span>
+        </div>
+      ) : null}
+    </div>
+  );
+}

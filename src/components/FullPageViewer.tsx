@@ -1,0 +1,463 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { PageData, PageSnapshot, SnapshotErrorCode } from '../../shared/types';
+import { chromeUrlParts, formatNumber, hostOf } from '../../shared/url';
+import { requestPage } from '../lib/api';
+import { requestSnapshot } from '../lib/snapshot';
+import { Icon, Spinner } from './Icons';
+import { ScrollingPage } from './ScrollingPage';
+import { SnapshotScrollView } from './SnapshotScrollView';
+
+interface FullPageViewerProps {
+  url: string;
+  title?: string;
+  note?: string;
+  pageMode?: boolean;
+  /** Map full-page view: pack the page and run its scripts read-only offline. */
+  snapshotRender?: boolean;
+  backLabel?: string;
+  onClose: () => void;
+  onInteract?: (url: string, title?: string) => void;
+}
+
+const ERROR_HEADINGS: Record<SnapshotErrorCode, string> = {
+  invalid_url: 'That web address is not valid',
+  robots: 'This page is off limits to automated readers',
+  redirects: 'This address redirects too many times',
+  blocked: 'This site blocked the reader',
+  not_found: 'This page was not found',
+  http_error: 'Webmapper could not read this page',
+  not_html: 'This address is not a web page',
+  too_large: 'This page is too large to render',
+  timeout: 'This page took too long',
+  network: 'Webmapper could not reach this site',
+  parse: 'Webmapper could not read this page',
+  unpackable: 'Webmapper could not render this page',
+};
+
+const ERROR_FALLBACKS: Partial<Record<SnapshotErrorCode, string>> = {
+  blocked:
+    "This site refused Webmapper's reader or showed a browser check. Webmapper does not try to get around bot checks. Open the live page in your browser instead.",
+  robots:
+    "This site's robots.txt file asks automated tools not to read this page. Webmapper respects that rule and did not fetch the page. You can open the live page in your browser.",
+  unpackable:
+    'Webmapper could not build an offline view for this page. Try again or open the live page in a new tab.',
+  too_large: 'This page is too big for Webmapper to render. Open the live page in a new tab instead.',
+  timeout: 'This page took too long to pack. Try again or open the live page in a new tab.',
+  network: 'Webmapper could not reach this site. Check your connection and try again.',
+};
+
+function readTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(date);
+}
+
+function pathLabel(url: string): string {
+  const parts = chromeUrlParts(url);
+  return `${parts.host}${parts.path || '/'}`;
+}
+
+function headingForError(code: SnapshotErrorCode | null, message?: string): string {
+  if (!code) return 'Webmapper could not read this page';
+  if (code === 'robots' && /not available right now/i.test(message ?? '')) {
+    return "This site's robots.txt is unavailable right now";
+  }
+  return ERROR_HEADINGS[code] ?? 'Webmapper could not read this page';
+}
+
+/** Only show a short plain Webmapper message, never raw HTML or site error text. */
+function cleanErrorMessage(code: SnapshotErrorCode | null, message: string | undefined): string {
+  const fallback =
+    (code && ERROR_FALLBACKS[code]) ||
+    'Webmapper could not read this page right now. Try again or open the live page.';
+  if (typeof message !== 'string') return fallback;
+  const text = message.trim();
+  if (!text || text.length > 360 || /[<>]/.test(text) || /[\r\n]/.test(text)) return fallback;
+  return text;
+}
+
+export function FullPageViewer({
+  url,
+  title: initialTitle,
+  note,
+  pageMode = false,
+  snapshotRender = false,
+  backLabel = 'Back to map',
+  onClose,
+  onInteract,
+}: FullPageViewerProps) {
+  const [status, setStatus] = useState<'loading' | 'ok' | 'error'>('loading');
+  const [data, setData] = useState<PageData | null>(null);
+  const [snapshot, setSnapshot] = useState<PageSnapshot | null>(null);
+  const [error, setError] = useState('');
+  const [errorHeading, setErrorHeading] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<SnapshotErrorCode | null>(null);
+  const [frameReady, setFrameReady] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [atBottom, setAtBottom] = useState(false);
+  const [canScroll, setCanScroll] = useState(false);
+  const [contentHeight, setContentHeight] = useState(640);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const requestSeqRef = useRef(0);
+
+  const activeTitle = snapshotRender
+    ? status === 'ok' && snapshot
+      ? snapshot.title || initialTitle || hostOf(url)
+      : initialTitle || hostOf(url)
+    : status === 'ok' && data
+      ? data.title || initialTitle || hostOf(url)
+      : initialTitle || hostOf(url);
+  const title = activeTitle;
+  const shownUrl = snapshotRender
+    ? status === 'ok' && snapshot
+      ? snapshot.url
+      : url
+    : status === 'ok' && data
+      ? data.url
+      : url;
+
+  useEffect(() => {
+    const seq = requestSeqRef.current + 1;
+    requestSeqRef.current = seq;
+    setStatus('loading');
+    setData(null);
+    setSnapshot(null);
+    setError('');
+    setErrorHeading(null);
+    setErrorCode(null);
+    setFrameReady(false);
+    setAtBottom(false);
+    setCanScroll(false);
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+
+    if (snapshotRender) {
+      void requestSnapshot(url, reloadKey > 0, 'advanced')
+        .then((response) => {
+          if (requestSeqRef.current !== seq) return;
+          if (response.ok) {
+            setSnapshot(response.snapshot);
+            setStatus('ok');
+          } else {
+            setErrorCode(response.code);
+            setError(cleanErrorMessage(response.code, response.message));
+            setStatus('error');
+          }
+        })
+        .catch(() => {
+          if (requestSeqRef.current !== seq) return;
+          setErrorCode('network');
+          setError(cleanErrorMessage('network', ''));
+          setStatus('error');
+        });
+      return;
+    }
+
+    void requestPage(url).then((response) => {
+      if (requestSeqRef.current !== seq) return;
+      if (response.ok) {
+        setData(response.page);
+        setStatus('ok');
+      } else {
+        setErrorCode(response.code);
+        setError(cleanErrorMessage(response.code, response.message));
+        setStatus('error');
+      }
+    });
+  }, [url, reloadKey, snapshotRender]);
+
+  useEffect(() => {
+    closeRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!snapshotRender || status !== 'ok' || !snapshot || frameReady) return;
+    const timer = window.setTimeout(() => {
+      setErrorCode('unpackable');
+      setErrorHeading(null);
+      setError('Webmapper packed this page, but its scripts did not draw the offline view in time. Try again or open the live page.');
+      setStatus('error');
+    }, 20_000);
+    return () => window.clearTimeout(timer);
+  }, [snapshotRender, status, snapshot, frameReady]);
+
+  const measureScroll = useCallback(() => {
+    if (snapshotRender) return;
+    const el = bodyRef.current;
+    if (!el) return;
+    const scrollable = el.scrollHeight > el.clientHeight + 8;
+    setCanScroll(scrollable);
+    setAtBottom(scrollable && el.scrollTop + el.clientHeight >= el.scrollHeight - 10);
+  }, [snapshotRender]);
+
+  useEffect(() => {
+    measureScroll();
+    const el = bodyRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measureScroll);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [status, contentHeight, measureScroll]);
+
+  const handleFrameError = useCallback(() => {
+    setErrorCode('unpackable');
+    setErrorHeading(null);
+    setError('Webmapper could not start the offline page view. Try again or open the live page.');
+    setStatus('error');
+  }, []);
+
+  const handleRuntimeError = useCallback((payload: { message?: string; heading?: string }) => {
+    const cleanHeading =
+      typeof payload.heading === 'string' &&
+      payload.heading.trim() &&
+      payload.heading.length <= 120 &&
+      !/[<>\r\n]/.test(payload.heading)
+        ? payload.heading.trim()
+        : null;
+    setFrameReady(false);
+    setErrorCode('unpackable');
+    setErrorHeading(cleanHeading);
+    setError(cleanErrorMessage('unpackable', payload.message));
+    setStatus('error');
+  }, []);
+
+  const handleFrameReady = useCallback(() => {
+    setFrameReady(true);
+  }, []);
+
+  const handleFrameScroll = useCallback((state: { canScroll: boolean; atBottom: boolean }) => {
+    setCanScroll(state.canScroll);
+    setAtBottom(state.atBottom);
+  }, []);
+
+  const cueLabel = !canScroll ? 'Whole page' : atBottom ? 'End of page' : 'Scroll to read';
+  const packedView = snapshotRender && status === 'ok' && Boolean(snapshot);
+
+  return (
+    <div
+      className={`full-page-view${pageMode ? ' is-page' : ''}`}
+      data-full-page-view="true"
+      data-full-page-status={status}
+      data-full-page-render={snapshotRender ? 'snapshot' : 'static'}
+      data-full-page-error-code={status === 'error' && errorCode ? errorCode : undefined}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      <div
+        className={`full-page-panel${pageMode ? ' is-page' : ''}`}
+        role={pageMode ? undefined : 'dialog'}
+        aria-modal={pageMode ? undefined : true}
+        aria-label={`Full page: ${title}`}
+        data-full-page-panel="true"
+      >
+        <header className="full-page-head">
+          <div className="full-page-titles">
+            <span className="eyebrow">
+              {snapshotRender ? 'Full page · offline render' : 'Full page · on demand'}
+            </span>
+            <h2>{title}</h2>
+            <span className="full-page-url" title={shownUrl}>
+              {pathLabel(shownUrl)}
+            </span>
+          </div>
+          <div className="full-page-actions">
+            <span
+              className={`full-page-cue${!canScroll ? ' is-whole' : atBottom ? ' is-end' : ''}`}
+              data-full-page-cue="true"
+            >
+              <Icon name="scroll" size={13} />
+              <span>{cueLabel}</span>
+            </span>
+            {onInteract ? (
+              <button
+                type="button"
+                className="full-page-action"
+                onClick={() => onInteract(shownUrl, title)}
+                data-full-page-interact="true"
+                title="Run an offline snapshot of this page in Interact"
+              >
+                <Icon name="play" size={13} />
+                <span>Interact</span>
+              </button>
+            ) : null}
+            <a
+              className="full-page-action"
+              href={shownUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-full-page-open="true"
+            >
+              <span>Open page</span>
+              <Icon name="external" size={12} />
+            </a>
+            <button
+              ref={closeRef}
+              type="button"
+              className="full-page-action is-primary"
+              onClick={onClose}
+              data-full-page-close="true"
+              aria-label={
+                backLabel === 'Back to start'
+                  ? 'Back to the start screen'
+                  : 'Close full page and return to map'
+              }
+              title="Back (Esc)"
+            >
+              <Icon name="arrowLeft" size={13} />
+              <span>{backLabel}</span>
+            </button>
+          </div>
+        </header>
+
+        <div
+          className={`full-page-body${packedView ? ' is-snapshot' : ''}`}
+          ref={bodyRef}
+          data-full-page-body="true"
+          tabIndex={0}
+          onScroll={measureScroll}
+          aria-label={`Scrollable full page of ${title}`}
+        >
+          {note ? (
+            <div className="full-page-note" role="note" data-full-page-note="true">
+              <Icon name="info" size={13} />
+              <span>{note}</span>
+            </div>
+          ) : null}
+          {status === 'loading' ? (
+            <div className="full-page-state is-loading" role="status" aria-live="polite">
+              <Spinner size={22} />
+              <h3>
+                {snapshotRender ? 'Packing the page to render its scripts' : 'Reading the whole page live'}
+              </h3>
+              <p>
+                {snapshotRender
+                  ? `Webmapper packs ${hostOf(url)} and its files, runs its scripts, and shows the page in a read-only frame with no live network.`
+                  : `Fetching and rendering ${hostOf(url)} in full. Only this page loads; the rest of the map keeps its top previews.`}
+              </p>
+            </div>
+          ) : null}
+
+          {status === 'error' ? (
+            <div
+              className="full-page-state is-error"
+              role="alert"
+              data-full-page-error="true"
+              data-full-page-error-code={errorCode ?? undefined}
+            >
+              <span className="full-page-state-icon">
+                <Icon name="alert" size={22} />
+              </span>
+              <span className="eyebrow">Webmapper · Full page</span>
+              <h3>{errorHeading ?? headingForError(errorCode, error)}</h3>
+              <p>{error}</p>
+              <div className="full-page-state-actions">
+                <button
+                  type="button"
+                  className="full-page-action is-primary"
+                  onClick={() => setReloadKey((key) => key + 1)}
+                  data-full-page-retry="true"
+                >
+                  <Icon name="retry" size={13} />
+                  <span>Try again</span>
+                </button>
+                <a className="full-page-action" href={url} target="_blank" rel="noopener noreferrer">
+                  <span>Open page</span>
+                  <Icon name="external" size={12} />
+                </a>
+              </div>
+            </div>
+          ) : null}
+
+          {packedView && snapshot ? (
+            <>
+              <div className="full-page-snapshot" data-full-page-snapshot="true">
+                <SnapshotScrollView
+                  key={`${snapshot.url}:${snapshot.packedAt}:${reloadKey}`}
+                  snapshot={snapshot}
+                  title={title}
+                  frameNonce={reloadKey + 1}
+                  onReady={handleFrameReady}
+                  onError={handleFrameError}
+                  onRuntimeError={handleRuntimeError}
+                  onScrollState={handleFrameScroll}
+                />
+              </div>
+              <p className="full-page-foot full-page-foot-snapshot">
+                <span className="full-page-live">
+                  <span className="full-page-live-dot" aria-hidden="true" />
+                  Packed offline at {readTime(snapshot.packedAt)}
+                </span>
+                <span>No live network in the page view</span>
+                <button
+                  type="button"
+                  className="full-page-again"
+                  onClick={() => setReloadKey((key) => key + 1)}
+                  data-full-page-reload="true"
+                >
+                  Pack again
+                </button>
+              </p>
+            </>
+          ) : null}
+
+          {status === 'ok' && !snapshotRender && data ? (
+            <>
+              {data.needsScripts ? (
+                <div className="full-page-note" role="note">
+                  <Icon name="info" size={13} />
+                  <span>
+                    This page builds its content with scripts. Webmapper shows the page HTML it can
+                    read; open the page in a new tab for the script-built version.
+                  </span>
+                </div>
+              ) : null}
+              <div className="full-page-sheet" data-full-page-sheet="true">
+                {data.renderHtml ? (
+                  <ScrollingPage
+                    key={`${data.url}:${reloadKey}`}
+                    html={data.renderHtml}
+                    title={title}
+                    onHeightChange={setContentHeight}
+                  />
+                ) : (
+                  <div className="full-page-empty">
+                    <h3>{data.title || title}</h3>
+                    <p>No rendered layout is available for this page. Open the page to read it.</p>
+                  </div>
+                )}
+              </div>
+              <p className="full-page-foot">
+                <span className="full-page-live">
+                  <span className="full-page-live-dot" aria-hidden="true" />
+                  Live read at {readTime(data.fetchedAt)}
+                </span>
+                <span>
+                  {formatNumber(data.links.length)} {data.links.length === 1 ? 'link' : 'links'} on
+                  this page
+                </span>
+                <button
+                  type="button"
+                  className="full-page-again"
+                  onClick={() => setReloadKey((key) => key + 1)}
+                  data-full-page-reload="true"
+                >
+                  Read again
+                </button>
+              </p>
+            </>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

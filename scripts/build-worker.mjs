@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 
 await mkdir('dist', { recursive: true });
 
@@ -8,6 +8,7 @@ await build({
   outfile: 'dist/worker.js',
   bundle: true,
   format: 'esm',
+  external: ['cloudflare:sockets'],
   target: 'es2022',
   platform: 'browser',
   conditions: ['workerd', 'worker', 'browser'],
@@ -25,4 +26,7 @@ const manifest = {
 };
 
 await writeFile('sites.manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);
-console.log('Worker bundled and sites.manifest.json written.');
+// GitHub Pages serves 404.html for unknown paths. A copy of the app shell lets
+// deep links and refreshes load the single-page app.
+await copyFile('dist/client/index.html', 'dist/client/404.html');
+console.log('Worker bundled, sites.manifest.json written, and 404.html copied.');

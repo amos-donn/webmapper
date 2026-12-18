@@ -1,11 +1,12 @@
 import type { PageResponse } from '../../shared/types';
+import { workerUrl } from './worker';
 
 export async function requestPage(url: string): Promise<PageResponse> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 26_000);
+  const timer = window.setTimeout(() => controller.abort(), 25_000);
 
   try {
-    const response = await fetch(`/api/page?url=${encodeURIComponent(url)}`, {
+    const response = await fetch(workerUrl(`/api/page?url=${encodeURIComponent(url)}`), {
       method: 'GET',
       headers: { Accept: 'application/json' },
       cache: 'no-store',
@@ -40,7 +41,7 @@ export async function requestPage(url: string): Promise<PageResponse> {
       ok: false,
       code: aborted ? 'timeout' : 'network',
       message: aborted
-        ? 'This page took too long to read. Try again or map another address.'
+        ? 'This page took more than 25 seconds to read. Webmapper stopped waiting.'
         : 'Webmapper could not reach its page reader. Check your connection and try again.',
       url,
     };

@@ -3,12 +3,113 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#f5f3ed" />
-    <meta name="description" content="Webmapper draws a visual map of any website. Enter a URL and watch its pages grow across a canvas, link by link." />
+    <meta name="theme-color" content="#faf9f6" />
+    <meta name="color-scheme" content="light dark" />
+    <style>
+      /* Critical boot styles: paint the loading shell before the main CSS arrives. */
+      :root {
+        --canvas: #efede8;
+        --paper: #ffffff;
+        --ink: #171613;
+        --muted: #625e56;
+        --line-strong: #c9c4ba;
+        --internal: #1f5ad6;
+        --accent: #1a1916;
+        font-family: 'Inter Variable', Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+        color-scheme: light;
+      }
+      :root[data-theme='dark'] {
+        --canvas: #111110;
+        --paper: #1f1f1d;
+        --ink: #f4f2ed;
+        --muted: #aaa49a;
+        --line-strong: #4c4a44;
+        --internal: #8bb0ff;
+        --accent: #8bb0ff;
+        color-scheme: dark;
+      }
+      html, body, #root { height: 100%; margin: 0; }
+      body { background: var(--canvas); color: var(--ink); }
+      .boot-shell { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; height: 100%; background: var(--canvas); color: var(--ink); font-family: var(--font, 'Inter Variable', Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif); }
+      .boot-brand { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600; letter-spacing: -0.03em; }
+      .boot-mark { position: relative; display: grid; place-items: center; width: 27px; height: 27px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--paper); }
+      .boot-mark span { width: 15px; height: 9px; border-bottom: 1.6px solid var(--ink); border-radius: 0 0 8px 0; transform: rotate(-14deg); }
+      .boot-mark span::after { content: ''; position: absolute; right: 5px; top: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--internal); }
+      .boot-track { width: 116px; height: 2px; overflow: hidden; border-radius: 2px; background: color-mix(in srgb, var(--ink) 12%, var(--canvas)); }
+      .boot-track span { display: block; width: 42%; height: 100%; border-radius: 2px; background: var(--accent); animation: wm-boot-slide 1.2s linear infinite; }
+      .boot-caption { margin: 0; color: var(--muted); font-size: 11.5px; }
+      @keyframes wm-boot-slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+      @media (prefers-reduced-motion: reduce) { .boot-track span { animation: none; } }
+    </style>
+    <meta name="description" content="Webmapper draws a visual map of one or many websites. Enter a URL, add more sites, and watch their pages and cross-links grow across a canvas." />
     <title>Webmapper — a visual map of the web</title>
+    <script>
+      (function () {
+        var theme = 'light';
+        try {
+          var stored = window.localStorage.getItem('webmapper.theme');
+          if (stored === 'dark' || stored === 'light') {
+            theme = stored;
+          } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            theme = 'dark';
+          }
+        } catch (error) {
+          theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        var root = document.documentElement;
+        var customMode = null;
+        var customId = null;
+        try {
+          var customRaw = window.localStorage.getItem('webmapper.customTheme');
+          if (customRaw) {
+            var custom = JSON.parse(customRaw);
+            if (custom && typeof custom === 'object') {
+              customMode = custom.mode === 'dark' ? 'dark' : 'light';
+              customId = typeof custom.preset === 'string' ? custom.preset : 'custom';
+              var varsRaw = window.localStorage.getItem('webmapper.customThemeVars');
+              var vars = varsRaw ? JSON.parse(varsRaw) : null;
+              if (vars && typeof vars === 'object') {
+                for (var key in vars) {
+                  if (Object.prototype.hasOwnProperty.call(vars, key) && key.indexOf('--') === 0) {
+                    root.style.setProperty(key, String(vars[key]));
+                  }
+                }
+              }
+              theme = customMode;
+              root.dataset.customTheme = customId;
+              root.dataset.themeActive = 'custom';
+            }
+          }
+        } catch (error) {
+          customMode = null;
+        }
+        root.dataset.theme = theme;
+        root.style.colorScheme = theme;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+          var customBg = null;
+          try {
+            var stored = window.localStorage.getItem('webmapper.customThemeVars');
+            if (stored) customBg = JSON.parse(stored)['--surface'];
+          } catch (error) {
+            customBg = null;
+          }
+          meta.setAttribute('content', customBg || (theme === 'dark' ? '#181817' : '#faf9f6'));
+        }
+      })();
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot-shell" role="status" aria-live="polite">
+        <div class="boot-brand">
+          <span class="boot-mark" aria-hidden="true"><span></span></span>
+          <span>Webmapper</span>
+        </div>
+        <div class="boot-track" aria-hidden="true"><span></span></div>
+        <p class="boot-caption">Opening your map</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

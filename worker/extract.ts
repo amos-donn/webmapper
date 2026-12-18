@@ -11,6 +11,8 @@ import type {
 } from '../shared/types';
 import { MAX_LINKS_PER_PAGE } from '../shared/types';
 import { canonicalUrlKey } from '../shared/url';
+import { pageHasNoText } from '../src/lib/pageText';
+import { USER_AGENT } from './robots';
 
 const MAX_LINKS = MAX_LINKS_PER_PAGE;
 const MAX_CONTENT_BLOCKS = 24;
@@ -116,7 +118,7 @@ const CARD_TAGS = new Set(['div', 'article', 'li', 'section', 'a']);
 const CARD_HINT =
   /(?:^|[\s_-])(cards?|grid|features?|products?|plans?|tiers?|posts?|articles?|resources?|tools?|collections?|gallery|tiles?|items?|recipes?|projects?|destinations?|list)(?:$|[\s_-])/i;
 const GENERIC_LINK_TEXT =
-  /^(here|link|click here|read more|learn more|more|view|details|open|go|see more|read|continue|view all|discover|explore|next|previous|→|›|»|\+)$/i;
+  /^(here|link|click here|read more|learn more|more|view|details|open|go|see more|read|continue|view all|discover|next|previous|→|›|»|\+)$/i;
 
 interface InlineStyle {
   bold?: boolean;
@@ -1031,7 +1033,441 @@ function chooseMain(root: HTMLElement): HTMLElement {
   return best ?? body;
 }
 
-export function extractPage(html: string, finalUrl: string, requestedUrl: string): PageData {
+const STRIP_RENDER_TAGS = new Set([
+  'script',
+  'noscript',
+  'iframe',
+  'frame',
+  'frameset',
+  'object',
+  'embed',
+  'applet',
+  'template',
+  'base',
+]);
+
+const URL_ATTRIBUTES = new Set([
+  'href',
+  'src',
+  'action',
+  'formaction',
+  'poster',
+  'data',
+  'background',
+  'xlink:href',
+]);
+
+function escapeAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function isDangerousUrl(value: string): boolean {
+  const compact = value.trim().toLowerCase().replace(/[\u0000-\u0020]+/g, '');
+  return compact.startsWith('javascript:') || compact.startsWith('vbscript:');
+}
+
+function stripFontFaces(css: string): string {
+  return css
+    .replace(/@font-face\s*\{[^{}]*\}/gi, '')
+    .replace(/@import\s+(?:url\([^)]*\)|[^;]*);/gi, '');
+}
+
+function safeStyleText(css: string): string {
+  return css.replace(/<\/style/gi, '<\\/style');
+}
+
+/** Keep stored CSS on the light palette; the card never follows a dark default. */
+function forceLightCss(css: string): string {
+  return css
+    .replace(/prefers-color-scheme\s*:\s*dark/gi, 'max-width: 0px')
+    .replace(/prefers-color-scheme\s*:\s*light/gi, 'min-width: 0px')
+    .replace(/color-scheme\s*:\s*[^;}{]+/gi, 'color-scheme: light');
+}
+
+function rawTagAttr(tagText: string, name: string): string {
+  const match = tagText.match(
+    new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'),
+  );
+  return match ? (match[1] ?? match[2] ?? match[3] ?? '') : '';
+}
+
+function isDarkSheet(colorScheme: string, media: string, sheetUrl: URL): boolean {
+  if (colorScheme.toLowerCase().includes('dark')) return true;
+  if (/prefers-color-scheme\s*:\s*dark/i.test(media)) return true;
+  return /(^|\/)dark\//i.test(sheetUrl.pathname);
+}
+
+// Crawls read many pages from one site; they usually share the same stylesheets.
+// Keep the cleaned CSS briefly so every page does not fetch and sanitize it again.
+const CSS_CACHE_TTL_MS = 10 * 60 * 1000;
+const CSS_CACHE_LIMIT = 24;
+const CSS_CACHE_MAX_CHARS = 2_500_000;
+const cssCache = new Map<string, { expires: number; css: string }>();
+let cssCacheChars = 0;
+
+function rememberCss(url: string, css: string): void {
+  if (css.length > CSS_CACHE_MAX_CHARS) return;
+  const existing = cssCache.get(url);
+  if (existing) {
+    cssCache.delete(url);
+    cssCacheChars -= existing.css.length;
+  }
+  while (cssCache.size >= CSS_CACHE_LIMIT || cssCacheChars + css.length > CSS_CACHE_MAX_CHARS) {
+    const oldest = cssCache.entries().next().value;
+    if (!oldest) break;
+    cssCache.delete(oldest[0]);
+    cssCacheChars -= oldest[1].css.length;
+  }
+  cssCache.set(url, { expires: Date.now() + CSS_CACHE_TTL_MS, css });
+  cssCacheChars += css.length;
+}
+
+async function buildRenderHtml(
+  root: HTMLElement,
+  finalUrl: string,
+  base: URL,
+  pageOrigin: string,
+  pageKey: string,
+  linkIdByKey: Map<string, number>,
+): Promise<string> {
+  // Put the extracted link id on every visible anchor so the card can find
+  // the real link boxes after the page is laid out in the iframe.
+  for (const anchor of root.querySelectorAll('a')) {
+    if (!isVisibleAnchor(anchor)) continue;
+    const target = resolveTarget(attr(anchor, 'href'), base);
+    if (!target || target.href === pageKey) continue;
+    const linkId = linkIdByKey.get(target.href);
+    if (linkId == null) continue;
+    anchor.setAttribute('data-wm-link', String(linkId));
+    anchor.setAttribute('data-wm-kind', target.origin === pageOrigin ? 'internal' : 'external');
+  }
+
+  // Some sites (MacRumors among them) write their main stylesheet link through
+  // an inline script with document.write. Collect those links before scripts
+  // are removed, in document order, and skip the dark colour-scheme variants.
+  interface SheetRef {
+    url: URL;
+    linkEl: HTMLElement | null;
+  }
+  const sheetRefs: SheetRef[] = [];
+  const seenSheets = new Set<string>();
+  const allStylesheetLinks = new Set<HTMLElement>();
+  const addSheetRef = (
+    rawHref: string,
+    rel: string,
+    media: string,
+    colorScheme: string,
+    linkEl: HTMLElement | null,
+  ) => {
+    if (!rel.toLowerCase().includes('stylesheet')) return;
+    if (linkEl) allStylesheetLinks.add(linkEl);
+    if (!rawHref) return;
+    let sheetUrl: URL;
+    try {
+      sheetUrl = new URL(rawHref, base);
+    } catch {
+      return;
+    }
+    if (sheetUrl.protocol !== 'http:' && sheetUrl.protocol !== 'https:') return;
+    if (isDarkSheet(colorScheme, media, sheetUrl)) return;
+    const key = sheetUrl.href;
+    if (seenSheets.has(key)) return;
+    seenSheets.add(key);
+    sheetRefs.push({ url: sheetUrl, linkEl });
+  };
+  for (const el of root.querySelectorAll('*')) {
+    const tag = tagOf(el);
+    if (tag === 'link') {
+      addSheetRef(
+        attr(el, 'href'),
+        attr(el, 'rel'),
+        attr(el, 'media'),
+        attr(el, 'data-colorscheme'),
+        el,
+      );
+    } else if (tag === 'script') {
+      const text = el.textContent ?? '';
+      if (!/stylesheet/i.test(text) || !/<link/i.test(text)) continue;
+      for (const match of Array.from(text.matchAll(/<link\b[^>]*>/gi))) {
+        const tagText = match[0];
+        addSheetRef(
+          rawTagAttr(tagText, 'href'),
+          rawTagAttr(tagText, 'rel'),
+          rawTagAttr(tagText, 'media'),
+          rawTagAttr(tagText, 'data-colorscheme'),
+          null,
+        );
+      }
+    }
+  }
+
+  // Remove active content and anything that could navigate or run code.
+  for (const el of root.querySelectorAll('*')) {
+    const tag = tagOf(el);
+    if (STRIP_RENDER_TAGS.has(tag)) {
+      el.remove();
+      continue;
+    }
+    if (tag === 'meta') {
+      const httpEquiv = attr(el, 'http-equiv').toLowerCase();
+      if (
+        httpEquiv === 'refresh' ||
+        httpEquiv === 'content-security-policy' ||
+        httpEquiv === 'content-type'
+      ) {
+        el.remove();
+        continue;
+      }
+      if (attr(el, 'name').toLowerCase() === 'color-scheme') {
+        el.setAttribute('content', 'light only');
+      }
+    }
+    if (tag === 'style') {
+      const css = forceLightCss(el.textContent ?? '');
+      el.textContent = /@font-face|@import/i.test(css)
+        ? safeStyleText(stripFontFaces(css))
+        : safeStyleText(css);
+      continue;
+    }
+    if (tag === 'link') {
+      const rel = attr(el, 'rel').toLowerCase();
+      if (
+        rel.includes('manifest') ||
+        rel.includes('preload') ||
+        rel.includes('prefetch') ||
+        rel.includes('preconnect') ||
+        rel.includes('dns-prefetch') ||
+        rel.includes('modulepreload') ||
+        rel.includes('importmap')
+      ) {
+        el.remove();
+        continue;
+      }
+    }
+
+    if (tag === 'img') {
+      const src = attr(el, 'src');
+      const dataSrc =
+        attr(el, 'data-src') ||
+        attr(el, 'data-lazy-src') ||
+        attr(el, 'data-original') ||
+        attr(el, 'data-url');
+      if (
+        dataSrc &&
+        !isDangerousUrl(dataSrc) &&
+        (!src ||
+          src.startsWith('data:image/gif') ||
+          /(^|\/)(1x1|pixel|blank|spacer|trans|placeholder)[^/]*\.(gif|png)/i.test(src))
+      ) {
+        el.setAttribute('src', dataSrc);
+      }
+      const dataSrcset = attr(el, 'data-srcset') || attr(el, 'data-lazy-srcset');
+      if (dataSrcset && !dataSrcset.toLowerCase().includes('javascript:')) {
+        el.setAttribute('srcset', dataSrcset);
+      }
+      const classes = attr(el, 'class');
+      if (/\blazyload\b/i.test(classes)) {
+        el.setAttribute('class', classes.replace(/\blazyload\b/gi, '').trim());
+      }
+      // Card previews must not compete with the app's own first load.
+      if (!attr(el, 'fetchpriority')) el.setAttribute('fetchpriority', 'low');
+      if (!attr(el, 'decoding')) el.setAttribute('decoding', 'async');
+    }
+
+    for (const name of Object.keys(el.attributes)) {
+      const key = name.toLowerCase();
+      const value = attr(el, name);
+      if (
+        key.startsWith('on') ||
+        key === 'srcdoc' ||
+        key === 'autofocus' ||
+        key === 'contenteditable' ||
+        key === 'ping' ||
+        key === 'target' ||
+        key === 'action' ||
+        key === 'method'
+      ) {
+        el.removeAttribute(name);
+        continue;
+      }
+      if (key === 'style') {
+        const cleaned = forceLightCss(value);
+        if (cleaned !== value) el.setAttribute(name, cleaned);
+        continue;
+      }
+      if (URL_ATTRIBUTES.has(key) && isDangerousUrl(value)) {
+        el.removeAttribute(name);
+        continue;
+      }
+      if (key === 'srcset' && value.toLowerCase().includes('javascript:')) {
+        el.removeAttribute(name);
+        continue;
+      }
+      // Lazy images would not load in the offscreen measuring frame, which
+      // would make the measured link positions drift from the visible card.
+      if (key === 'loading' && tag === 'img') {
+        el.removeAttribute(name);
+      }
+    }
+  }
+
+  // Inline the light stylesheets so the card renders the real layout without
+  // a second network dependency. @font-face rules are dropped because remote
+  // fonts are blocked by CORS in a sandboxed frame and would log console errors.
+  const cssChunks: string[] = [];
+  const sheetFetch = async (ref: SheetRef): Promise<{ ref: SheetRef; css: string }> => {
+    const cacheKey = ref.url.href;
+    const cached = cssCache.get(cacheKey);
+    if (cached && cached.expires > Date.now()) return { ref, css: cached.css };
+    try {
+      const response = await fetch(cacheKey, {
+        method: 'GET',
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'text/css,*/*;q=0.5',
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!response.ok) return { ref, css: '' };
+      const text = (await response.text()).slice(0, 600_000);
+      const safe = safeStyleText(forceLightCss(stripFontFaces(text)));
+      if (safe.trim()) rememberCss(cacheKey, safe);
+      return { ref, css: safe };
+    } catch {
+      return { ref, css: '' };
+    }
+  };
+  const sheetResults = await Promise.all(sheetRefs.slice(0, 12).map(sheetFetch));
+  let cssTotal = 0;
+  const maxCssTotal = 1_400_000;
+  for (const result of sheetResults) {
+    if (result.css.trim() && cssTotal < maxCssTotal) {
+      const chunk = result.css.slice(0, Math.min(600_000, maxCssTotal - cssTotal));
+      if (chunk.trim()) {
+        cssChunks.push(chunk);
+        cssTotal += chunk.length;
+        result.ref.linkEl?.remove();
+      }
+    }
+  }
+  // Remove every original stylesheet link. Remote stylesheet fetches inside the
+  // sandboxed frame fail CORS and log console errors; all usable light CSS is
+  // already inlined above.
+  for (const linkEl of allStylesheetLinks) {
+    if (linkEl.parentNode) linkEl.remove();
+  }
+
+  let out = root.toString().replace(/<!--[\s\S]*?-->/g, '');
+  const baseHref = escapeAttribute(finalUrl);
+  const headInjection =
+    `<base href="${baseHref}">` +
+    `<meta charset="utf-8">` +
+    `<meta name="referrer" content="no-referrer">` +
+    `<meta name="color-scheme" content="light only">` +
+    (cssChunks.length > 0 ? `<style id="wm-page-css">${cssChunks.join('\n')}</style>` : '') +
+    `<style id="wm-render-inert">` +
+    `:root{color-scheme:light only!important;}` +
+    `html{color-scheme:light only!important;background-color:#fff;overflow:hidden!important;scrollbar-width:none!important;}` +
+    `html::-webkit-scrollbar{display:none!important;}` +
+    `body{pointer-events:none!important;-webkit-user-select:none!important;user-select:none!important;}` +
+    `a,button,input,select,textarea,label,summary{pointer-events:none!important;cursor:default!important;}` +
+    `*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important;}` +
+    `</style>`;
+
+  if (/<head(?:\s[^>]*)?>/i.test(out)) {
+    out = out.replace(/<head(?:\s[^>]*)?>/i, (match) => `${match}${headInjection}`);
+  } else if (/<html(?:\s[^>]*)?>/i.test(out)) {
+    out = out.replace(/<html(?:\s[^>]*)?>/i, (match) => `${match}<head>${headInjection}</head>`);
+  } else {
+    out = `<!doctype html><html><head>${headInjection}</head><body>${out}</body></html>`;
+  }
+  return out;
+}
+
+const MAX_SCRIPT_HTML_CHARS = 900_000;
+
+function hasExecutableScript(html: string): boolean {
+  const scripts = html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) ?? [];
+  if (scripts.length === 0) return /<script\b[^>]*\bsrc\s*=/i.test(html);
+  return scripts.some((tag) => {
+    const open = tag.slice(0, tag.indexOf('>') + 1);
+    if (/\bsrc\s*=/i.test(open)) return true;
+    const type = (open.match(/\btype\s*=\s*["']?([^"'\s>]+)/i)?.[1] ?? '').toLowerCase();
+    if (
+      type &&
+      !['text/javascript', 'application/javascript', 'application/ecmascript', 'text/ecmascript', 'module'].includes(type)
+    ) {
+      return false;
+    }
+    const body = tag.replace(/^<script\b[^>]*>/i, '').replace(/<\/script>$/i, '');
+    return body.trim().length > 0;
+  });
+}
+
+/**
+ * Build a script-enabled copy of the page for an opaque-origin sandboxed
+ * iframe (srcdoc, sandbox="allow-scripts" only). Relative URLs resolve against
+ * the real page, CSP meta tags are removed so the page's own scripts can run,
+ * SRI/CORS attributes are removed because an opaque origin is cross-origin,
+ * and a small one-way bridge reports whether content appeared plus its links.
+ */
+function buildScriptHtml(html: string, finalUrl: string): string | undefined {
+  if (html.length > MAX_SCRIPT_HTML_CHARS) return undefined;
+  let out = html;
+  out = out.replace(/<meta\b[^>]*http-equiv\s*=\s*["']?(?:content-security-policy|refresh)["']?[^>]*>/gi, '');
+  out = out.replace(/<base\b[^>]*>/gi, '');
+  out = out.replace(/<(?:script|link)\b[^>]*>/gi, (tag) =>
+    tag
+      .replace(/\s+integrity\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s+crossorigin(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, ''),
+  );
+  const pageUrl = JSON.stringify(finalUrl).replace(/</g, '\\u003c');
+  const bridge =
+    `<script id="wm-script-bridge">` +
+    `(function(){` +
+    `var PAGE_URL=${pageUrl};var sent=false;var tries=0;` +
+    `function clean(v,n){return String(v||'').replace(/\\s+/g,' ').trim().slice(0,n);}` +
+    `function collect(){` +
+    `var links=[];var seen={};var anchors=document.querySelectorAll('a[href]');` +
+    `for(var i=0;i<anchors.length&&links.length<40;i++){var a=anchors[i];var raw=a.getAttribute('href');if(!raw)continue;` +
+    `try{var u=new URL(raw,document.baseURI||PAGE_URL);if(u.protocol!=='http:'&&u.protocol!=='https:')continue;u.hash='';` +
+    `if(seen[u.href])continue;seen[u.href]=1;` +
+    `var label=clean(a.innerText||a.textContent||a.getAttribute('aria-label')||a.getAttribute('title')||u.hostname,120)||u.hostname;` +
+    `links.push({url:u.href,label:label});}catch(e){}}` +
+    `var body=document.body;var text=clean(body?(body.innerText||body.textContent||''):'',1200);` +
+    `var visual=false;var imgs=document.querySelectorAll('img');` +
+    `for(var j=0;j<imgs.length;j++){if(imgs[j].naturalWidth>=160&&imgs[j].naturalHeight>=100){visual=true;break;}}` +
+    `if(!visual){var cv=document.querySelector('canvas,video');if(cv&&(cv.width>=200||cv.videoWidth>=200||cv.clientWidth>=200))visual=true;}` +
+    `return {title:clean(document.title,160),text:text,links:links,visual:visual};}` +
+    `function send(phase,d){try{window.parent.postMessage({source:'webmapper-script-frame',phase:phase,title:d.title,text:d.text,links:d.links},'*');}catch(e){}}` +
+    `function check(){tries++;var d=collect();var ok=d.text.length>=20||d.links.length>=2||d.visual;` +
+    `if(ok){if(!sent){sent=true;send('ready',d);}return;}if(tries>=20){send('empty',d);return;}setTimeout(check,500);}` +
+    `if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',check);}else{check();}` +
+    `window.addEventListener('load',function(){setTimeout(check,250);});setTimeout(check,700);` +
+    `})();` +
+    `</script>`;
+  const headInjection =
+    `<base href="${escapeAttribute(finalUrl)}">` +
+    `<meta charset="utf-8">` +
+    `<meta name="referrer" content="no-referrer">` +
+    `<meta name="color-scheme" content="light only">` +
+    `<style id="wm-script-frame-style">:root{color-scheme:light only;}html{background:#fff;}</style>` +
+    bridge;
+  if (/<head(?:\s[^>]*)?>/i.test(out)) {
+    out = out.replace(/<head(?:\s[^>]*)?>/i, (match) => `${match}${headInjection}`);
+  } else if (/<html(?:\s[^>]*)?>/i.test(out)) {
+    out = out.replace(/<html(?:\s[^>]*)?>/i, (match) => `${match}<head>${headInjection}</head>`);
+  } else {
+    out = `<!doctype html><html><head>${headInjection}</head><body>${out}</body></html>`;
+  }
+  return out;
+}
+
+export async function extractPage(html: string, finalUrl: string, requestedUrl: string): Promise<PageData> {
   const root = parse(html);
   const pageUrl = new URL(finalUrl);
   const pageOrigin = pageUrl.origin;
@@ -1118,6 +1554,7 @@ export function extractPage(html: string, finalUrl: string, requestedUrl: string
     linkIdByKey.set(key, id);
     links.push({
       id,
+      number: id + 1,
       url: info.url.href,
       label: info.label,
       nodeLabel: makeNodeLabel(info.label, info.url, info.external),
@@ -1209,7 +1646,17 @@ export function extractPage(html: string, finalUrl: string, requestedUrl: string
     hidden: Math.max(0, allKeys.size - links.length),
   };
 
-  return {
+  let renderHtml = '';
+  try {
+    renderHtml = await buildRenderHtml(root, pageKey, base, pageOrigin, pageKey, linkIdByKey);
+  } catch {
+    renderHtml =
+      `<!doctype html><html><head><meta charset="utf-8">` +
+      `<meta name="referrer" content="no-referrer"></head><body>` +
+      `<p>${escapeAttribute(title || pageKey)}</p></body></html>`;
+  }
+
+  const pageData: PageData = {
     url: pageKey,
     requestedUrl,
     title,
@@ -1221,5 +1668,18 @@ export function extractPage(html: string, finalUrl: string, requestedUrl: string
     blocks: ctx.blocks,
     counts,
     fetchedAt: new Date().toISOString(),
+    renderHtml,
   };
+  const needsScripts = hasExecutableScript(html) && pageHasNoText(pageData);
+  if (needsScripts) {
+    pageData.needsScripts = true;
+    // Inline-only scripts can run in an opaque-origin srcdoc snapshot without
+    // CORS failures. Pages that load external scripts from their own origin
+    // need the live frame (or the plain fallback when framing is blocked).
+    if (!/<script\b[^>]*\bsrc\s*=/i.test(html)) {
+      const scriptHtml = buildScriptHtml(html, pageKey);
+      if (scriptHtml) pageData.scriptHtml = scriptHtml;
+    }
+  }
+  return pageData;
 }

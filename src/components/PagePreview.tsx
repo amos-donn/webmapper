@@ -1,4 +1,4 @@
-import { useMemo, type CSSProperties } from 'react';
+import { memo, useMemo, type CSSProperties } from 'react';
 import type { Block, CardItem, InlineRun, PageData, PageLink } from '../../shared/types';
 import { CARD_INNER_WIDTH, CHROME_HEIGHT } from '../../shared/types';
 
@@ -856,7 +856,12 @@ function WireSection({
   }
 }
 
-export function PagePreview({ data, cardHeight, expanded, activeLinkIds }: PagePreviewProps) {
+export const PagePreview = memo(function PagePreview({
+  data,
+  cardHeight,
+  expanded,
+  activeLinkIds,
+}: PagePreviewProps) {
   const innerHeight = Math.max(120, cardHeight - CHROME_HEIGHT - PREVIEW_PAD_Y * 2);
   const plan = useMemo(() => buildPlan(data, innerHeight), [data, innerHeight]);
   const isQuiet = (linkId: number) => !expanded && !activeLinkIds.has(linkId);
@@ -898,4 +903,4 @@ export function PagePreview({ data, cardHeight, expanded, activeLinkIds }: PageP
       </div>
     </div>
   );
-}
+});

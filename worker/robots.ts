@@ -1,9 +1,13 @@
-export const USER_AGENT = 'Webmapper/1.0 (visual web map; polite reader)';
+import { isTransientStatus, sleep } from './retry';
+import { socketFetchFollowing } from './socket-fetch';
+
+export const USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 export const USER_AGENT_TOKEN = 'webmapper';
 
 export interface RobotsResult {
   allowed: boolean;
-  reason?: 'disallowed' | 'unavailable';
+  reason?: 'disallowed' | 'unavailable' | 'blocked' | 'unreachable';
 }
 
 interface RobotsRule {
@@ -101,41 +105,202 @@ export function evaluateRobots(text: string, target: URL, token = USER_AGENT_TOK
   return { allowed: true };
 }
 
-export async function checkRobots(target: URL): Promise<RobotsResult> {
-  const robotsUrl = new URL('/robots.txt', target.origin);
-  let response: Response;
+type RobotsFetch =
+  | { kind: 'ok'; text: string }
+  | { kind: 'unavailable' }
+  | { kind: 'blocked' }
+  | { kind: 'unreachable' }
+  | { kind: 'none' };
+
+interface RobotsCacheEntry {
+  expires: number;
+  value: RobotsFetch;
+}
+
+const ROBOTS_CACHE_TTL_MS = 10 * 60 * 1000;
+const ROBOTS_FAIL_TTL_MS = 30 * 1000;
+const ROBOTS_CACHE_LIMIT = 200;
+const ROBOTS_DIRECT_BUDGET_MS = 7000;
+const ROBOTS_ATTEMPT_TIMEOUT_MS = 5000;
+const ROBOTS_ATTEMPTS = 2;
+const ROBOTS_MAX_BYTES = 500_000;
+const ROBOTS_SOCKET_TIMEOUT_MS = 5000;
+const ROBOTS_HEADERS = {
+  'User-Agent': USER_AGENT,
+  Accept: 'text/plain,text/html;q=0.9,*/*;q=0.5',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+const robotsCache = new Map<string, RobotsCacheEntry>();
+const robotsInflight = new Map<string, Promise<RobotsCacheEntry>>();
+
+function rememberRobots(origin: string, entry: RobotsCacheEntry): RobotsCacheEntry {
+  if (robotsCache.size >= ROBOTS_CACHE_LIMIT && !robotsCache.has(origin)) {
+    const oldest = robotsCache.keys().next().value;
+    if (oldest !== undefined) robotsCache.delete(oldest);
+  }
+  robotsCache.set(origin, entry);
+  return entry;
+}
+
+async function discardResponse(response: Response): Promise<void> {
   try {
-    response = await fetch(robotsUrl.href, {
-      method: 'GET',
-      headers: {
-        'User-Agent': USER_AGENT,
-        Accept: 'text/plain,*/*;q=0.5',
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(7000),
-    });
+    await response.body?.cancel();
   } catch {
+    // Nothing to clean up.
+  }
+}
+
+async function fetchRobotsDirect(robotsUrl: URL): Promise<Response | null> {
+  const deadline = Date.now() + ROBOTS_DIRECT_BUDGET_MS;
+
+  for (let attempt = 0; attempt < ROBOTS_ATTEMPTS; attempt += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining < 800) break;
+    try {
+      const response = await fetch(robotsUrl.href, {
+        method: 'GET',
+        headers: ROBOTS_HEADERS,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(Math.min(ROBOTS_ATTEMPT_TIMEOUT_MS, remaining)),
+      });
+      const canRetry =
+        attempt < ROBOTS_ATTEMPTS - 1 &&
+        isTransientStatus(response.status) &&
+        deadline - Date.now() > 1000;
+      if (canRetry) {
+        await discardResponse(response);
+        await sleep(300);
+        continue;
+      }
+      return response;
+    } catch {
+      if (attempt < ROBOTS_ATTEMPTS - 1 && deadline - Date.now() > 1000) {
+        await sleep(300);
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+async function fetchRobots(origin: string): Promise<RobotsCacheEntry> {
+  const robotsUrl = new URL('/robots.txt', origin);
+  let response = await fetchRobotsDirect(robotsUrl);
+
+  if (!response) {
     // If robots.txt cannot be reached, let the page request decide what to say.
-    return { allowed: true };
+    return rememberRobots(origin, {
+      expires: Date.now() + ROBOTS_FAIL_TTL_MS,
+      value: { kind: 'none' },
+    });
+  }
+
+  if (response.status === 403) {
+    // Some sites block Worker subrequests at their edge. Retry robots.txt over
+    // the separate TCP socket path before treating the refusal as final.
+    const viaSocket = await socketFetchFollowing(robotsUrl, ROBOTS_HEADERS, {
+      timeoutMs: ROBOTS_SOCKET_TIMEOUT_MS,
+      maxBodyBytes: ROBOTS_MAX_BYTES,
+      maxRedirects: 4,
+    });
+    if (viaSocket) response = viaSocket;
+  }
+
+  // Cloudflare edge codes 521-523 and 530 mean the origin host itself could
+  // not be resolved or reached. That is a network failure, not a robots.txt
+  // refusal, so let the caller report the site as unreachable.
+  if ([521, 522, 523, 530].includes(response.status)) {
+    await discardResponse(response);
+    return rememberRobots(origin, {
+      expires: Date.now() + ROBOTS_FAIL_TTL_MS,
+      value: { kind: 'unreachable' },
+    });
   }
 
   // RFC 9309: 4xx (other than 429) means no restrictions are published.
-  // 401/403 and 429 are refusals; 5xx means robots.txt is unavailable.
-  if (response.status === 401 || response.status === 403 || response.status === 429) {
-    return { allowed: false, reason: 'unavailable' };
+  // 401 and 429 are refusals; 5xx means robots.txt is unavailable.
+  if (response.status === 403) {
+    await discardResponse(response);
+    return rememberRobots(origin, {
+      expires: Date.now() + ROBOTS_CACHE_TTL_MS,
+      value: { kind: 'blocked' },
+    });
+  }
+  if (response.status === 401 || response.status === 429) {
+    await discardResponse(response);
+    return rememberRobots(origin, {
+      expires: Date.now() + ROBOTS_CACHE_TTL_MS,
+      value: { kind: 'unavailable' },
+    });
   }
   if (response.status >= 500) {
-    return { allowed: false, reason: 'unavailable' };
+    await discardResponse(response);
+    return rememberRobots(origin, {
+      expires: Date.now() + ROBOTS_FAIL_TTL_MS,
+      value: { kind: 'unavailable' },
+    });
   }
-  if (!response.ok) return { allowed: true };
+  if (!response.ok) {
+    await discardResponse(response);
+    return rememberRobots(origin, {
+      expires: Date.now() + ROBOTS_CACHE_TTL_MS,
+      value: { kind: 'none' },
+    });
+  }
 
   let text: string;
   try {
-    text = (await response.text()).slice(0, 500_000);
+    text = (await response.text()).slice(0, ROBOTS_MAX_BYTES);
   } catch {
-    return { allowed: true };
+    return rememberRobots(origin, {
+      expires: Date.now() + ROBOTS_FAIL_TTL_MS,
+      value: { kind: 'none' },
+    });
   }
 
-  const result = evaluateRobots(text, target);
+  return rememberRobots(origin, {
+    expires: Date.now() + ROBOTS_CACHE_TTL_MS,
+    value: { kind: 'ok', text },
+  });
+}
+
+function robotsResult(entry: RobotsCacheEntry, target: URL): RobotsResult {
+  if (entry.value.kind === 'unavailable') return { allowed: false, reason: 'unavailable' };
+  if (entry.value.kind === 'unreachable') return { allowed: false, reason: 'unreachable' };
+  if (entry.value.kind === 'blocked') return { allowed: false, reason: 'blocked' };
+  if (entry.value.kind === 'none') return { allowed: true };
+  const result = evaluateRobots(entry.value.text, target);
   return result.allowed ? { allowed: true } : { allowed: false, reason: 'disallowed' };
+}
+
+async function robotsEntryFor(origin: string): Promise<RobotsCacheEntry> {
+  const cached = robotsCache.get(origin);
+  if (cached && cached.expires > Date.now()) return cached;
+
+  let pending = robotsInflight.get(origin);
+  if (!pending) {
+    pending = fetchRobots(origin).finally(() => {
+      robotsInflight.delete(origin);
+    });
+    robotsInflight.set(origin, pending);
+  }
+  return pending;
+}
+
+export async function checkRobots(target: URL): Promise<RobotsResult> {
+  const entry = await robotsEntryFor(target.origin);
+  const result = robotsResult(entry, target);
+
+  // If HTTPS robots.txt is temporarily unavailable (for example, a broken TLS
+  // certificate), fall back to the same site's HTTP robots file before giving up.
+  if (!result.allowed && result.reason === 'unavailable' && target.protocol === 'https:') {
+    const httpTarget = new URL(target.href);
+    httpTarget.protocol = 'http:';
+    const httpEntry = await robotsEntryFor(httpTarget.origin);
+    const httpResult = robotsResult(httpEntry, httpTarget);
+    if (httpResult.allowed) return { allowed: true };
+  }
+
+  return result;
 }

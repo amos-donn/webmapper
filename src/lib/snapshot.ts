@@ -1,0 +1,583 @@
+import type {
+  PackMode,
+  PackProgress,
+  PageSnapshot,
+  PendingAsset,
+  SnapshotResponse,
+  SnapshotStreamEvent,
+} from '../../shared/types';
+import { workerUrl } from './worker';
+
+type SnapshotProgressListener = (progress: PackProgress) => void;
+
+export interface CapturedResources {
+  assets: Record<string, string>;
+  scripts: Record<string, string>;
+}
+
+interface CachedSnapshot {
+  snapshot: PageSnapshot;
+  cachedAt: number;
+}
+
+interface PendingPack {
+  ok: false;
+  code: 'assets_pending';
+  session?: unknown;
+  sessionToken?: string;
+  pendingCount?: number;
+  message?: string;
+  progress?: PackProgress[];
+}
+
+type SnapshotApiResult = SnapshotResponse | PendingPack;
+
+const memorySnapshots = new Map<string, CachedSnapshot>();
+const inflight = new Map<string, Promise<SnapshotResponse>>();
+const ASSET_BATCH_SIZE = 16;
+const ASSET_BATCH_CONCURRENCY = 6;
+const SNAPSHOT_MEMORY_TTL_MS = 5 * 60 * 1000;
+
+function replayProgress(result: unknown, onProgress?: SnapshotProgressListener): void {
+  if (!onProgress || !result || typeof result !== 'object') return;
+  const list = (result as { progress?: unknown }).progress;
+  if (!Array.isArray(list)) return;
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Partial<PackProgress>;
+    if (typeof entry.stage !== 'string') continue;
+    onProgress({
+      stage: entry.stage,
+      ...(typeof entry.done === 'number' ? { done: entry.done } : {}),
+      ...(typeof entry.total === 'number' ? { total: entry.total } : {}),
+    });
+  }
+}
+
+function snapshotKey(url: string): string {
+  try {
+    const parsed = new URL(url.trim());
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return url.trim();
+  }
+}
+
+/** Build a Worker frame-shell URL that serves the offline snapshot CSP. */
+export function frameShellUrl(_pageUrl: string, nonce: number): string {
+  try {
+    const local = new URL(workerUrl('/frame-shell'));
+    local.searchParams.set('__wm_frame', '1');
+    if (nonce > 0) local.searchParams.set('__wm_frame_n', String(nonce));
+    return local.toString();
+  } catch {
+    return workerUrl(`/frame-shell?__wm_frame=1&__wm_frame_n=${nonce}`);
+  }
+}
+
+function isPendingPack(result: SnapshotApiResult): result is PendingPack {
+  return !result.ok && (result as { code?: string }).code === 'assets_pending';
+}
+
+async function decodeGzipResponse(response: Response): Promise<unknown> {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  let text: string;
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('gzip unsupported');
+    const body = new Response(bytes).body;
+    if (!body) throw new Error('empty body');
+    text = await new Response(body.pipeThrough(new DecompressionStream('gzip'))).text();
+  } else {
+    text = new TextDecoder().decode(bytes);
+  }
+  return JSON.parse(text);
+}
+
+async function parseSnapshotResult(response: Response): Promise<SnapshotApiResult | null> {
+  let data: unknown;
+  try {
+    if (response.headers.get('x-wm-gzip') === '1' || /\bgzip\b/i.test(response.headers.get('content-encoding') ?? '')) {
+      data = await decodeGzipResponse(response);
+    } else {
+      data = await response.json();
+    }
+  } catch {
+    return null;
+  }
+  if (data && typeof data === 'object' && 'ok' in data) return data as SnapshotApiResult;
+  return null;
+}
+
+async function parseSnapshotStream(
+  response: Response,
+  onProgress?: SnapshotProgressListener,
+): Promise<SnapshotApiResult | null> {
+  const type = (response.headers.get('content-type') ?? '').toLowerCase();
+  if (!type.includes('application/x-ndjson') || !response.body) {
+    return parseSnapshotResult(response);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let final: SnapshotApiResult | null = null;
+  const handleLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    let event: SnapshotStreamEvent | null = null;
+    try {
+      event = JSON.parse(line) as SnapshotStreamEvent;
+    } catch {
+      return;
+    }
+    if (!event || typeof event !== 'object') return;
+    if (event.type === 'progress') {
+      onProgress?.({
+        stage: event.stage,
+        ...(typeof event.done === 'number' ? { done: event.done } : {}),
+        ...(typeof event.total === 'number' ? { total: event.total } : {}),
+      });
+      return;
+    }
+    if (event.type === 'pending') {
+      final = {
+        ok: false,
+        code: 'assets_pending',
+        session: event.session,
+        sessionToken: event.sessionToken,
+        pendingCount: event.pendingCount,
+        message: event.message,
+        ...(Array.isArray(event.progress) ? { progress: event.progress } : {}),
+      };
+      return;
+    }
+    if (event.type === 'result') final = event.response;
+  };
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline = buffer.indexOf('\n');
+      while (newline >= 0) {
+        handleLine(buffer.slice(0, newline));
+        buffer = buffer.slice(newline + 1);
+        newline = buffer.indexOf('\n');
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) handleLine(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+  return final;
+}
+
+async function fetchPageInBrowser(
+  url: string,
+): Promise<{ html: string; finalUrl: string } | null> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12_000);
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'follow',
+        headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5' },
+        signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const type = (response.headers.get('content-type') ?? '').toLowerCase();
+      if (type && !/text\/html|application\/xhtml\+xml|text\/plain/.test(type)) return null;
+      const html = await response.text();
+      if (!html || html.length > 4_500_000 || !/<[a-z!/]/i.test(html)) return null;
+      return { html, finalUrl: response.url || url };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
+}
+
+// Large streamed NDJSON responses can be cut short by some edges. Switch large
+// pack sessions to a plain JSON response, which is reliable at the same size.
+const STREAM_POST_MAX_CHARS = 350_000;
+const GZIP_POST_MIN_CHARS = 40_000;
+
+async function gzipRequestBody(text: string): Promise<Blob | null> {
+  try {
+    if (typeof CompressionStream === 'undefined') return null;
+    const encoded = new Blob([text]);
+    if (!encoded.stream) return null;
+    const compressed = encoded.stream().pipeThrough(new CompressionStream('gzip'));
+    const bytes = await new Response(compressed).arrayBuffer();
+    return new Blob([bytes], { type: 'application/json' });
+  } catch {
+    return null;
+  }
+}
+
+async function driveSnapshotPacking(
+  initial: SnapshotApiResult,
+  url: string,
+  signal: AbortSignal,
+  onProgress?: SnapshotProgressListener,
+): Promise<SnapshotResponse> {
+  let current: SnapshotApiResult | null = initial;
+  for (let round = 0; round < 32 && current && isPendingPack(current); round += 1) {
+    const session = current.session;
+    const sessionToken = current.sessionToken;
+    if (!session && !sessionToken) break;
+    const jsonBody = JSON.stringify(sessionToken ? { sessionToken } : { session });
+    const useStream = Boolean(onProgress) && !sessionToken && jsonBody.length <= STREAM_POST_MAX_CHARS;
+    let jsonBodyOut: BodyInit = jsonBody;
+    const jsonHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    let compressedBody: Blob | null = null;
+    if (!useStream && jsonBody.length >= GZIP_POST_MIN_CHARS) {
+      compressedBody = await gzipRequestBody(jsonBody);
+      if (compressedBody) {
+        jsonBodyOut = compressedBody;
+        jsonHeaders['X-WM-Encoding'] = 'gzip';
+      }
+    }
+    let next: SnapshotApiResult | null = null;
+    for (let attempt = 0; attempt < 3 && !next; attempt += 1) {
+      try {
+        if (useStream) {
+          const response = await fetch(workerUrl('/api/snapshot-continue'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/x-ndjson',
+            },
+            cache: 'no-store',
+            body: jsonBody,
+            signal,
+          });
+          next = await parseSnapshotStream(response, onProgress);
+        }
+        if (!next) {
+          const response = await fetch(workerUrl('/api/snapshot-continue'), {
+            method: 'POST',
+            headers: {
+              ...jsonHeaders,
+              Accept: 'application/json',
+            },
+            cache: 'no-store',
+            body: jsonBodyOut,
+            signal,
+          });
+          next = await parseSnapshotStream(response, onProgress);
+        }
+      } catch {
+        next = null;
+      }
+      if (!next && attempt < 2) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 450 * (attempt + 1)));
+      }
+    }
+    if (!next) break;
+    replayProgress(next, onProgress);
+    current = next;
+  }
+  if (!current) {
+    return {
+      ok: false,
+      code: 'network',
+      message: 'Webmapper lost the connection while packing this page. Try again or use the static reader.',
+      url,
+    };
+  }
+  if (isPendingPack(current)) {
+    return {
+      ok: false,
+      code: 'network',
+      message: 'Webmapper could not finish packing this page. Try again or use the static reader.',
+      url,
+    };
+  }
+  return current as SnapshotResponse;
+}
+
+async function fetchAssetBatch(
+  pageUrl: string,
+  assets: PendingAsset[],
+  signal: AbortSignal,
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  try {
+    const response = await fetch(workerUrl('/api/fetch-assets'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        pageUrl,
+        items: assets.map((asset) => ({ url: asset.url, kind: asset.kind })),
+      }),
+      signal,
+    });
+    const data = (await response.json()) as {
+      ok?: boolean;
+      results?: Array<{ url?: string; dataUrl?: string }>;
+    };
+    if (data && Array.isArray(data.results)) {
+      for (const item of data.results) {
+        if (item && typeof item.url === 'string' && typeof item.dataUrl === 'string') {
+          found.set(item.url, item.dataUrl);
+        }
+      }
+    }
+  } catch {
+    // Missing assets fall back to a tiny blank data URL, never a live request.
+  }
+  return found;
+}
+
+async function hydratePendingAssets(
+  snapshot: PageSnapshot,
+  signal: AbortSignal,
+  onProgress?: SnapshotProgressListener,
+): Promise<PageSnapshot> {
+  const assets = snapshot.pendingAssets;
+  if (!assets || assets.length === 0) return snapshot;
+  const total = assets.length;
+  let processed = 0;
+  onProgress?.({ stage: 'assets', done: 0, total });
+  const dataByUrl = new Map<string, string>();
+  const batches: PendingAsset[][] = [];
+  for (let index = 0; index < assets.length; index += ASSET_BATCH_SIZE) {
+    batches.push(assets.slice(index, index + ASSET_BATCH_SIZE));
+  }
+  for (let index = 0; index < batches.length; index += ASSET_BATCH_CONCURRENCY) {
+    const group = batches.slice(index, index + ASSET_BATCH_CONCURRENCY);
+    const maps = await Promise.all(
+      group.map(async (batch) => {
+        const map = await fetchAssetBatch(snapshot.url, batch, signal);
+        processed = Math.min(total, processed + batch.length);
+        onProgress?.({ stage: 'assets', done: processed, total });
+        return map;
+      }),
+    );
+    for (const map of maps) {
+      for (const [url, dataUrl] of map) dataByUrl.set(url, dataUrl);
+    }
+  }
+  const tokenMap = new Map<string, string>();
+  const stats = { ...snapshot.stats };
+  for (const asset of assets) {
+    const dataUrl = dataByUrl.get(asset.url);
+    tokenMap.set(asset.token, dataUrl ?? 'data:,');
+    if (!dataUrl) continue;
+    if (asset.kind === 'image') stats.images += 1;
+    else if (asset.kind === 'font') stats.fonts += 1;
+    else if (asset.kind === 'icon') stats.icons += 1;
+    else if (asset.kind === 'media') stats.media += 1;
+  }
+  // Keep one copy of each asset data URL and resolve the short tokens inside
+  // the snapshot runtime. Replacing every token in CSS and HTML repeated the
+  // same font or image payload many times and bloated the snapshot several
+  // megabytes.
+  const pendingMap: Record<string, string> = {};
+  for (const [token, dataUrl] of tokenMap) pendingMap[token] = dataUrl;
+  const payload = JSON.stringify(pendingMap)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  const boot = `<script id="wm-pending-boot">window.__wmPending=${payload};</script>`;
+  // Give pending tokens an allowed, empty data: placeholder until the runtime
+  // swaps in the real asset. This avoids a blocked CSP request on first parse.
+  let html = snapshot.html.replace(/wm-pending-(?:asset|script)-\d+/g, (token) => `data:,${token}`);
+  const marker = '<script id="wm-snapshot-runtime">';
+  if (html.includes(marker)) html = html.replace(marker, () => `${boot}${marker}`);
+  else if (/<head(?:\s[^>]*)?>/i.test(html)) {
+    html = html.replace(/<head(?:\s[^>]*)?>/i, (match) => `${match}${boot}`);
+  } else {
+    html = `${boot}${html}`;
+  }
+  stats.bytes = new TextEncoder().encode(html).byteLength;
+  return { ...snapshot, html, stats, pendingAssets: [] };
+}
+
+export interface PackedFrameResult {
+  ok: boolean;
+  html?: string;
+  reason?: string;
+}
+
+/** Pack one embedded frame through Webmapper's Worker, never from this browser. */
+export async function requestFramePack(
+  pageUrl: string,
+  frameUrl: string,
+  advanced: boolean,
+): Promise<PackedFrameResult> {
+  try {
+    const response = await fetch(workerUrl('/api/frame'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ pageUrl, frameUrl, advanced }),
+    });
+    const data = (await response.json()) as PackedFrameResult;
+    if (data && typeof data.ok === 'boolean') return data;
+  } catch {
+    // Fall through to the plain frame error card.
+  }
+  return { ok: false, reason: 'fetch-error' };
+}
+
+function readCachedSnapshot(cacheKey: string): CachedSnapshot | null {
+  const cached = memorySnapshots.get(cacheKey);
+  if (!cached) return null;
+  if (Date.now() - cached.cachedAt > SNAPSHOT_MEMORY_TTL_MS) {
+    memorySnapshots.delete(cacheKey);
+    return null;
+  }
+  return cached;
+}
+
+export function injectCapturedResources(html: string, captured?: CapturedResources | null): string {
+  if (!captured) return html;
+  const assets = captured.assets || {};
+  const scripts = captured.scripts || {};
+  if (Object.keys(assets).length === 0 && Object.keys(scripts).length === 0) return html;
+  const payload = JSON.stringify({ assets, scripts })
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  const boot = `<script id="wm-captured-boot">window.__wmCaptured=${payload};</script>`;
+  const marker = '<script id="wm-snapshot-runtime">';
+  if (html.includes(marker)) return html.replace(marker, `${boot}${marker}`);
+  if (/<head(?:\s[^>]*)?>/i.test(html)) {
+    return html.replace(/<head(?:\s[^>]*)?>/i, (match) => `${match}${boot}`);
+  }
+  return `${boot}${html}`;
+}
+
+export async function requestSnapshot(
+  url: string,
+  force = false,
+  mode: PackMode = 'standard',
+  onProgress?: SnapshotProgressListener,
+): Promise<SnapshotResponse> {
+  const key = snapshotKey(url);
+  if (!key) {
+    return { ok: false, code: 'invalid_url', message: 'Add a web address to pack.', url };
+  }
+  const cacheKey = `${mode}:${key}`;
+  if (!force) {
+    const cached = readCachedSnapshot(cacheKey);
+    if (cached) return { ok: true, snapshot: cached.snapshot };
+  } else {
+    memorySnapshots.delete(cacheKey);
+  }
+
+  const existing = inflight.get(cacheKey);
+  if (existing) return existing;
+
+  const pending = (async (): Promise<SnapshotResponse> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 100_000);
+    try {
+      let result: SnapshotApiResult | null = null;
+      for (let attempt = 0; attempt < 3 && !result; attempt += 1) {
+        try {
+          const advancedQuery = mode === 'advanced' ? '&advanced=1' : '';
+          const forceQuery = force ? '&force=1' : '';
+          const snapshotUrl = workerUrl(`/api/snapshot?url=${encodeURIComponent(key)}${advancedQuery}${forceQuery}`);
+          const response = await fetch(snapshotUrl, {
+            method: 'GET',
+            headers: { Accept: onProgress ? 'application/x-ndjson' : 'application/json' },
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          result = await parseSnapshotStream(response, onProgress);
+          if (!result && onProgress) {
+            const fallback = await fetch(snapshotUrl, {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+              cache: 'no-store',
+              signal: controller.signal,
+            });
+            result = await parseSnapshotStream(fallback, onProgress);
+          }
+        } catch {
+          result = null;
+        }
+        if (!result && attempt < 2) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 600 * (attempt + 1)));
+        }
+      }
+
+      // A server-side block or timeout can sometimes be avoided by letting the
+      // browser fetch the page itself. CORS must allow it; otherwise this
+      // quietly returns the original Webmapper message.
+      if (!result || (!result.ok && result.code === 'blocked')) {
+        const browserCopy = await fetchPageInBrowser(key);
+        if (browserCopy) {
+          try {
+            const posted = await fetch(workerUrl('/api/snapshot'), {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: onProgress ? 'application/x-ndjson' : 'application/json',
+              },
+              cache: 'no-store',
+              body: JSON.stringify({
+                url: browserCopy.finalUrl,
+                requestedUrl: key,
+                html: browserCopy.html,
+                advanced: mode === 'advanced',
+              }),
+              signal: controller.signal,
+            });
+            const packed = await parseSnapshotStream(posted, onProgress);
+            if (packed) result = packed;
+          } catch {
+            // Keep the original failure below.
+          }
+        }
+      }
+
+      replayProgress(result, onProgress);
+      if (result && isPendingPack(result)) {
+        result = await driveSnapshotPacking(result, key, controller.signal, onProgress);
+      }
+
+      if (!result) {
+        return {
+          ok: false,
+          code: 'network',
+          message: 'Webmapper could not pack this page right now. Try again, use the static reader, or open the live page.',
+          url: key,
+        };
+      }
+      if (result.ok) {
+        const hydrated = await hydratePendingAssets(result.snapshot, controller.signal, onProgress);
+        const finalResult: SnapshotResponse = { ok: true, snapshot: hydrated };
+        memorySnapshots.set(cacheKey, { snapshot: hydrated, cachedAt: Date.now() });
+        return finalResult;
+      }
+      return result;
+    } catch (error) {
+      const aborted = error instanceof DOMException && error.name === 'AbortError';
+      return {
+        ok: false,
+        code: aborted ? 'timeout' : 'network',
+        message: aborted
+          ? 'Packing this page took more than 100 seconds. Webmapper stopped waiting. Try the static reader or the live page.'
+          : 'Webmapper could not reach its snapshot packer. Check your connection and try again.',
+        url: key,
+      };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  })().finally(() => {
+    inflight.delete(cacheKey);
+  });
+
+  inflight.set(cacheKey, pending);
+  return pending;
+}
