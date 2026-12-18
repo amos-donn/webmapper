@@ -4480,9 +4480,28 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
 }
 
 const PENDING_ASSET_CACHE_TTL_MS = 5 * 60 * 1000;
-const PENDING_ASSET_CACHE_LIMIT = 120;
+const PENDING_ASSET_CACHE_LIMIT = 24;
+const PENDING_ASSET_CACHE_MAX_CHARS = 1_200_000;
 const MAX_PENDING_ASSET_BYTES = 3_500_000;
+let pendingAssetCacheChars = 0;
 const pendingAssetCache = new Map<string, { expires: number; dataUrl: string }>();
+
+function trimPendingAssetCache(): void {
+  const now = Date.now();
+  for (const [key, entry] of pendingAssetCache) {
+    if (entry.expires <= now) {
+      pendingAssetCache.delete(key);
+      pendingAssetCacheChars -= entry.dataUrl.length;
+    }
+  }
+  while (pendingAssetCache.size > 0 && (pendingAssetCache.size >= PENDING_ASSET_CACHE_LIMIT || pendingAssetCacheChars > PENDING_ASSET_CACHE_MAX_CHARS)) {
+    const oldest = pendingAssetCache.keys().next().value;
+    if (oldest === undefined) break;
+    const entry = pendingAssetCache.get(oldest);
+    pendingAssetCache.delete(oldest);
+    if (entry) pendingAssetCacheChars -= entry.dataUrl.length;
+  }
+}
 
 export interface PendingAssetFetchItem {
   url: string;
@@ -4511,6 +4530,10 @@ export async function fetchPendingAssets(
     const cachedAsset = pendingAssetCache.get(resolved);
     if (cachedAsset && cachedAsset.expires > Date.now()) {
       return { url: rawUrl, dataUrl: cachedAsset.dataUrl };
+    }
+    if (cachedAsset) {
+      pendingAssetCache.delete(resolved);
+      pendingAssetCacheChars -= cachedAsset.dataUrl.length;
     }
     const rawHint = typeof item.kind === 'string' ? item.kind : '';
     const mappedHint = rawHint === 'worker' || rawHint === 'script' ? 'js' : rawHint;
@@ -4584,11 +4607,15 @@ export async function fetchPendingAssets(
     const headerMime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     const mime = headerMime && headerMime !== 'application/octet-stream' ? headerMime : extensionMime(resolved) || 'application/octet-stream';
     const dataUrl = `data:${mime};base64,${toBase64(new Uint8Array(buffer))}`;
-    if (pendingAssetCache.size >= PENDING_ASSET_CACHE_LIMIT && !pendingAssetCache.has(resolved)) {
-      const oldest = pendingAssetCache.keys().next().value;
-      if (oldest !== undefined) pendingAssetCache.delete(oldest);
+    // Cache only small files, and keep the whole cache under a tight memory
+    // budget. A big map of data URLs stayed in the Worker isolate and made
+    // later pack calls fail with the Cloudflare 1102 memory error.
+    if (dataUrl.length <= 250_000) {
+      trimPendingAssetCache();
+      pendingAssetCache.set(resolved, { expires: Date.now() + PENDING_ASSET_CACHE_TTL_MS, dataUrl });
+      pendingAssetCacheChars += dataUrl.length;
+      trimPendingAssetCache();
     }
-    pendingAssetCache.set(resolved, { expires: Date.now() + PENDING_ASSET_CACHE_TTL_MS, dataUrl });
     return { url: rawUrl, dataUrl };
   });
   return results;

@@ -150,7 +150,7 @@ async function cachedPage(key: string, target: string, ignoreRobots = false): Pr
 
 const SNAP_CACHE_TTL_MS = 5 * 60 * 1000;
 const SNAP_CACHE_FAIL_TTL_MS = 20 * 1000;
-const SNAP_CACHE_LIMIT = 2;
+const SNAP_CACHE_LIMIT = 1;
 
 interface CachedSnapshot {
   expires: number;
@@ -160,7 +160,7 @@ interface CachedSnapshot {
 const snapshotCache = new Map<string, CachedSnapshot>();
 
 function rememberSnapshot(key: string, entry: CachedSnapshot): void {
-  if (entry.json.length > 4_000_000) return;
+  if (entry.json.length > 2_500_000) return;
   if (snapshotCache.size >= SNAP_CACHE_LIMIT && !snapshotCache.has(key)) {
     const oldest = snapshotCache.keys().next().value;
     if (oldest !== undefined) snapshotCache.delete(oldest);
