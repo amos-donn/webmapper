@@ -26,7 +26,6 @@ const MAX_RUNTIME_ENDPOINTS = 24;
 const FETCH_TIMEOUT_MS = 8_000;
 const PACK_DEADLINE_MS = 28_000;
 const MAX_IMPORT_DEPTH = 5;
-const MAX_ASSET_FILE_BYTES = 12_000_000;
 const ADVANCED_MAX_PACK_FETCHES = 480;
 const ADVANCED_MAX_MODULE_ASSETS = 140;
 const ADVANCED_MAX_DYNAMIC_SCRIPT_CHUNKS = 72;
@@ -3725,6 +3724,10 @@ async function packHtml(
     const [url, hintKind] = orderedAssets[index];
     if (ctx.assetDataUrls.has(url)) continue;
     const kind = guessKind(url, hintKind);
+    // Audio and video files are often many megabytes and are not needed to
+    // start a page. Do not queue them up front: a huge media list made packs
+    // slow and pushed Worker calls over the free-plan CPU and memory limits.
+    if (kind === 'media') continue;
     const token = `wm-pending-asset-${ctx.pendingTokens.asset++}`;
     ctx.assetDataUrls.set(url, token);
     ctx.pendingAssets.push({ token, url, kind });
@@ -4024,8 +4027,8 @@ function collectStageProgress(ctx: PackContext): PackProgress[] {
   return out;
 }
 
-const INITIAL_RUN_FETCH_LIMIT = 16;
-const CONTINUE_RUN_FETCH_LIMIT = 20;
+const INITIAL_RUN_FETCH_LIMIT = 12;
+const CONTINUE_RUN_FETCH_LIMIT = 10;
 const MAX_PENDING_ASSETS_PER_CALL = 16;
 
 function rebuildResourceCache(resources: SnapshotCachedResource[]): Map<string, Promise<ResourceResult>> {
@@ -4478,6 +4481,7 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
 
 const PENDING_ASSET_CACHE_TTL_MS = 5 * 60 * 1000;
 const PENDING_ASSET_CACHE_LIMIT = 120;
+const MAX_PENDING_ASSET_BYTES = 3_500_000;
 const pendingAssetCache = new Map<string, { expires: number; dataUrl: string }>();
 
 export interface PendingAssetFetchItem {
@@ -4497,12 +4501,13 @@ export async function fetchPendingAssets(
 ): Promise<PendingAssetFetchResult[]> {
   const batch = items.slice(0, MAX_PENDING_ASSETS_PER_CALL);
   const referer = resolveHttp(pageUrl, 'https://example.com/') ?? '';
-  const results = await mapLimit(batch, 8, async (item): Promise<PendingAssetFetchResult> => {
+  const results = await mapLimit(batch, 4, async (item): Promise<PendingAssetFetchResult> => {
     const rawUrl = typeof item.url === 'string' ? item.url.trim() : '';
     if (!rawUrl || rawUrl.length > 2048) return { url: rawUrl, error: 'invalid' };
     const resolved = resolveHttp(rawUrl, pageUrl);
     if (!resolved) return { url: rawUrl, error: 'invalid' };
     if (isTrackerUrl(resolved)) return { url: rawUrl, error: 'tracker' };
+    if (MEDIA_EXT_RE.test(resolved) || /^media$/i.test(item.kind ?? '')) return { url: rawUrl, error: 'deferred-media' };
     const cachedAsset = pendingAssetCache.get(resolved);
     if (cachedAsset && cachedAsset.expires > Date.now()) {
       return { url: rawUrl, dataUrl: cachedAsset.dataUrl };
@@ -4561,7 +4566,7 @@ export async function fetchPendingAssets(
       return { url: rawUrl, error: `http-${response?.status ?? 0}` };
     }
     const lengthHeader = Number(response.headers.get('content-length') ?? '0');
-    if (Number.isFinite(lengthHeader) && lengthHeader > MAX_ASSET_FILE_BYTES) {
+    if (Number.isFinite(lengthHeader) && lengthHeader > MAX_PENDING_ASSET_BYTES) {
       try {
         await response.body?.cancel();
       } catch {
@@ -4575,7 +4580,7 @@ export async function fetchPendingAssets(
     } catch {
       return { url: rawUrl, error: 'read-error' };
     }
-    if (buffer.byteLength > MAX_ASSET_FILE_BYTES) return { url: rawUrl, error: 'too-large' };
+    if (buffer.byteLength > MAX_PENDING_ASSET_BYTES) return { url: rawUrl, error: 'too-large' };
     const headerMime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     const mime = headerMime && headerMime !== 'application/octet-stream' ? headerMime : extensionMime(resolved) || 'application/octet-stream';
     const dataUrl = `data:${mime};base64,${toBase64(new Uint8Array(buffer))}`;
@@ -4593,8 +4598,9 @@ async function hydrateSnapshotAssetsOnServer(snapshot: PageSnapshot, pageUrl: st
   const assets = snapshot.pendingAssets;
   if (!assets || assets.length === 0) return snapshot.html;
   const dataByUrl = new Map<string, string>();
-  for (let index = 0; index < assets.length; index += 16) {
-    const batch = assets.slice(index, index + 16);
+  const wanted = assets.filter((asset) => asset.kind !== 'media');
+  for (let index = 0; index < wanted.length; index += 8) {
+    const batch = wanted.slice(index, index + 8);
     const results = await fetchPendingAssets(
       pageUrl,
       batch.map((asset) => ({ url: asset.url, kind: asset.kind })),

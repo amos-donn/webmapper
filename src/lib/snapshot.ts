@@ -35,15 +35,16 @@ type SnapshotApiResult = SnapshotResponse | PendingPack;
 
 const memorySnapshots = new Map<string, CachedSnapshot>();
 const inflight = new Map<string, Promise<SnapshotResponse>>();
-const ASSET_BATCH_SIZE = 16;
 const ASSET_BATCH_CONCURRENCY = 4;
 
-// Large media files and data files make a single response huge. Split them
-// into smaller groups so every fetch-assets call succeeds.
+// Keep each fetch-assets call small so one Worker call stays inside the free
+// plan CPU and memory limits. Several images or fonts fit in one call; data
+// and script files go alone.
 function assetBatchLimit(kind: string): number {
-  if (kind === 'media') return 1;
-  if (kind === 'data') return 4;
-  return ASSET_BATCH_SIZE;
+  if (kind === 'data' || kind === 'js') return 1;
+  if (kind === 'css') return 4;
+  if (kind === 'image') return 6;
+  return 4;
 }
 const SNAPSHOT_MEMORY_TTL_MS = 5 * 60 * 1000;
 
@@ -257,7 +258,7 @@ async function driveSnapshotPacking(
       }
     }
     let next: SnapshotApiResult | null = null;
-    for (let attempt = 0; attempt < 3 && !next; attempt += 1) {
+    for (let attempt = 0; attempt < 5 && !next; attempt += 1) {
       try {
         if (useStream) {
           const response = await workerFetch('/api/snapshot-continue', {
@@ -288,8 +289,8 @@ async function driveSnapshotPacking(
       } catch {
         next = null;
       }
-      if (!next && attempt < 2) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 450 * (attempt + 1)));
+      if (!next && attempt < 4) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 300 * (attempt + 1)));
       }
     }
     if (!next) break;
@@ -322,9 +323,9 @@ async function fetchAssetBatch(
 ): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   let remaining = assets;
-  for (let attempt = 0; attempt < 2 && remaining.length > 0 && !signal.aborted; attempt += 1) {
+  for (let attempt = 0; attempt < 3 && remaining.length > 0 && !signal.aborted; attempt += 1) {
     if (attempt > 0) {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 250 * attempt));
     }
     try {
       const response = await workerFetch('/api/fetch-assets', {
@@ -337,6 +338,7 @@ async function fetchAssetBatch(
         }),
         signal,
       });
+      if (!response.ok) continue;
       const data = (await response.json()) as {
         ok?: boolean;
         results?: Array<{ url?: string; dataUrl?: string }>;
@@ -349,11 +351,63 @@ async function fetchAssetBatch(
         }
       }
     } catch {
-      // Try this small batch once more below; missing assets fall back to blank.
+      // Retry this small batch below. Missing assets fall back to a blank value.
     }
     remaining = remaining.filter((asset) => !found.has(asset.url));
   }
   return found;
+}
+
+// Fetched assets are kept in IndexedDB so a retry or a second pack of the same
+// page does not download them again.
+const ASSET_DB_NAME = 'webmapper-assets';
+const ASSET_DB_STORE = 'assets';
+const ASSET_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+function openAssetDb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === 'undefined') return resolve(null);
+      const request = indexedDB.open(ASSET_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(ASSET_DB_STORE)) db.createObjectStore(ASSET_DB_STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readCachedAsset(db: IDBDatabase | null, url: string): Promise<string | null> {
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const request = db.transaction(ASSET_DB_STORE, 'readonly').objectStore(ASSET_DB_STORE).get(url);
+      request.onsuccess = () => {
+        const value = request.result as { dataUrl?: unknown; at?: unknown } | undefined;
+        if (value && typeof value.dataUrl === 'string' && typeof value.at === 'number' && Date.now() - value.at < ASSET_CACHE_TTL_MS) {
+          resolve(value.dataUrl);
+        } else resolve(null);
+      };
+      request.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function writeCachedAssets(db: IDBDatabase | null, entries: Array<{ url: string; dataUrl: string }>): void {
+  if (!db || entries.length === 0) return;
+  try {
+    const tx = db.transaction(ASSET_DB_STORE, 'readwrite');
+    const store = tx.objectStore(ASSET_DB_STORE);
+    for (const entry of entries) store.put({ dataUrl: entry.dataUrl, at: Date.now() }, entry.url);
+  } catch {
+    // Storage is optional; the snapshot still works without it.
+  }
 }
 
 async function hydratePendingAssets(
@@ -363,21 +417,34 @@ async function hydratePendingAssets(
 ): Promise<PageSnapshot> {
   const assets = snapshot.pendingAssets;
   if (!assets || assets.length === 0) return snapshot;
-  const total = assets.length;
+  // Media files are not downloaded up front. They are large and are not
+  // needed to open the page; skipping them keeps the pack fast and reliable.
+  const wanted = assets.filter((asset) => asset.kind !== 'media');
+  const total = wanted.length;
   let processed = 0;
-  onProgress?.({ stage: 'assets', done: 0, total });
+  if (total > 0) onProgress?.({ stage: 'assets', done: 0, total });
   const dataByUrl = new Map<string, string>();
+  const db = await openAssetDb();
+  for (const asset of wanted) {
+    const cached = await readCachedAsset(db, asset.url);
+    if (cached) {
+      dataByUrl.set(asset.url, cached);
+      processed += 1;
+    }
+  }
+  if (processed > 0) onProgress?.({ stage: 'assets', done: processed, total });
+  const missing = wanted.filter((asset) => !dataByUrl.has(asset.url));
   const batches: PendingAsset[][] = [];
   let assetIndex = 0;
-  while (assetIndex < assets.length) {
-    const limit = assetBatchLimit(assets[assetIndex].kind);
+  while (assetIndex < missing.length) {
+    const limit = assetBatchLimit(missing[assetIndex].kind);
     const batch: PendingAsset[] = [];
     while (
-      assetIndex < assets.length &&
+      assetIndex < missing.length &&
       batch.length < limit &&
-      assetBatchLimit(assets[assetIndex].kind) === limit
+      assetBatchLimit(missing[assetIndex].kind) === limit
     ) {
-      batch.push(assets[assetIndex]);
+      batch.push(missing[assetIndex]);
       assetIndex += 1;
     }
     batches.push(batch);
@@ -392,20 +459,36 @@ async function hydratePendingAssets(
         return map;
       }),
     );
+    const fresh: Array<{ url: string; dataUrl: string }> = [];
     for (const map of maps) {
-      for (const [url, dataUrl] of map) dataByUrl.set(url, dataUrl);
+      for (const [url, dataUrl] of map) {
+        dataByUrl.set(url, dataUrl);
+        fresh.push({ url, dataUrl });
+      }
     }
+    writeCachedAssets(db, fresh);
+  }
+  try {
+    db?.close();
+  } catch {
+    // Nothing to close.
   }
   const tokenMap = new Map<string, string>();
   const stats = { ...snapshot.stats };
-  for (const asset of assets) {
+  let missingCount = 0;
+  for (const asset of wanted) {
     const dataUrl = dataByUrl.get(asset.url);
     tokenMap.set(asset.token, dataUrl ?? 'data:,');
-    if (!dataUrl) continue;
+    if (!dataUrl) {
+      missingCount += 1;
+      continue;
+    }
     if (asset.kind === 'image') stats.images += 1;
     else if (asset.kind === 'font') stats.fonts += 1;
     else if (asset.kind === 'icon') stats.icons += 1;
-    else if (asset.kind === 'media') stats.media += 1;
+  }
+  for (const asset of assets) {
+    if (asset.kind === 'media') tokenMap.set(asset.token, 'data:,');
   }
   // Keep one copy of each asset data URL and resolve the short tokens inside
   // the snapshot runtime. Replacing every token in CSS and HTML repeated the
@@ -429,7 +512,11 @@ async function hydratePendingAssets(
     html = `${boot}${html}`;
   }
   stats.bytes = new TextEncoder().encode(html).byteLength;
-  return { ...snapshot, html, stats, pendingAssets: [] };
+  const notes = [...(snapshot.notes || [])];
+  if (missingCount > 0) {
+    notes.push('Some extra assets did not load. Use Repack or Fetch to try again.');
+  }
+  return { ...snapshot, html, stats, notes, pendingAssets: [] };
 }
 
 export interface PackedFrameResult {
