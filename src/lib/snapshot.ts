@@ -35,14 +35,14 @@ type SnapshotApiResult = SnapshotResponse | PendingPack;
 
 const memorySnapshots = new Map<string, CachedSnapshot>();
 const inflight = new Map<string, Promise<SnapshotResponse>>();
-const ASSET_BATCH_CONCURRENCY = 4;
+const ASSET_BATCH_CONCURRENCY = 6;
 
 // Keep each fetch-assets call small so one Worker call stays inside the free
 // plan CPU and memory limits. Several images or fonts fit in one call; data
 // and script files go alone.
 function assetBatchLimit(kind: string): number {
-  if (kind === 'data' || kind === 'js') return 1;
-  if (kind === 'css') return 4;
+  if (kind === 'data') return 1;
+  if (kind === 'css' || kind === 'js') return 4;
   if (kind === 'image') return 6;
   return 4;
 }
