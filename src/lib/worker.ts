@@ -13,3 +13,8 @@ export function workerUrl(path: string): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;
   return WORKER_BASE ? `${WORKER_BASE}${normalized}` : normalized;
 }
+
+/** Call the Worker and allow Cloudflare's workers.dev clearance cookie when needed. */
+export function workerFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(workerUrl(path), { credentials: 'include', ...init });
+}

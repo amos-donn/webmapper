@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import type { PackMode, PackProgress, PackStage, PageSnapshot, SnapshotErrorCode } from '../../shared/types';
 import { formatNumber, hostOf, normalizeInputUrl } from '../../shared/url';
 import { frameShellUrl, injectCapturedResources, requestFramePack, requestSnapshot } from '../lib/snapshot';
-import { workerUrl } from '../lib/worker';
+import { workerFetch } from '../lib/worker';
 import type { CapturedResources } from '../lib/snapshot';
 import { FullPageViewer } from './FullPageViewer';
 import { Icon, Spinner } from './Icons';
@@ -827,7 +827,7 @@ export function InteractView({
       if (pending) return pending;
       const job = (async (): Promise<string | null> => {
         try {
-          const response = await fetch(workerUrl('/api/fetch-assets'), {
+          const response = await workerFetch('/api/fetch-assets', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             cache: 'no-store',
@@ -930,7 +930,7 @@ export function InteractView({
             const controller = new AbortController();
             const timer = window.setTimeout(() => controller.abort(), 12_000);
             try {
-              const response = await fetch(workerUrl('/api/live-api'), {
+              const response = await workerFetch('/api/live-api', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                 cache: 'no-store',
@@ -1058,7 +1058,7 @@ export function InteractView({
             for (let index = 0; index < entries.length; index += 8) {
               const batch = entries.slice(index, index + 8);
               try {
-                const response = await fetch(workerUrl('/api/fetch-assets'), {
+                const response = await workerFetch('/api/fetch-assets', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                   cache: 'no-store',

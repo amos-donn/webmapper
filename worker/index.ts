@@ -29,13 +29,20 @@ interface Env {
   ASSETS?: AssetFetcher;
 }
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding',
-  'Access-Control-Expose-Headers': 'X-WM-Gzip, Content-Encoding',
-  'Access-Control-Max-Age': '86400',
-};
+function corsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get('origin');
+  return {
+    // Reflect the caller's origin so the browser can send Cloudflare's own
+    // workers.dev clearance cookie when its security check asks for one.
+    'Access-Control-Allow-Origin': origin || '*',
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding',
+    'Access-Control-Expose-Headers': 'X-WM-Gzip, Content-Encoding',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+}
 
 function jsonText(body: string, status = 200): Response {
   return new Response(body, {
@@ -424,14 +431,15 @@ const FRAME_SHELL_HTML = `<!doctype html>
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const cors = corsHeaders(request);
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      return new Response(null, { status: 204, headers: cors });
     }
     const response = await handleRequest(request, env);
     // GitHub Pages runs on a different origin from this Worker. Add the CORS
     // headers once for every API, stream and frame-shell response.
     const headers = new Headers(response.headers);
-    for (const [name, value] of Object.entries(CORS_HEADERS)) headers.set(name, value);
+    for (const [name, value] of Object.entries(cors)) headers.set(name, value);
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,

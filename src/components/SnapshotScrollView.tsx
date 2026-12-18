@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PageSnapshot } from '../../shared/types';
 import { frameShellUrl, injectCapturedResources, requestFramePack } from '../lib/snapshot';
-import { workerUrl } from '../lib/worker';
+import { workerFetch } from '../lib/worker';
 import type { CapturedResources } from '../lib/snapshot';
 import { FULL_PAGE_FRAME_SOURCE, withSnapshotScrollBridge } from '../lib/scrollHtml';
 import { Spinner } from './Icons';
@@ -88,7 +88,7 @@ export function SnapshotScrollView({
           for (let index = 0; index < entries.length; index += 8) {
             const batch = entries.slice(index, index + 8);
             try {
-              const response = await fetch(workerUrl('/api/fetch-assets'), {
+              const response = await workerFetch('/api/fetch-assets', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                 cache: 'no-store',
@@ -237,7 +237,7 @@ export function SnapshotScrollView({
         void (async () => {
           let dataUrl: string | undefined;
           try {
-            const response = await fetch(workerUrl('/api/fetch-assets'), {
+            const response = await workerFetch('/api/fetch-assets', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
               cache: 'no-store',

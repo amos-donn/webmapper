@@ -6,7 +6,7 @@ import type {
   SnapshotResponse,
   SnapshotStreamEvent,
 } from '../../shared/types';
-import { workerUrl } from './worker';
+import { workerFetch, workerUrl } from './worker';
 
 type SnapshotProgressListener = (progress: PackProgress) => void;
 
@@ -247,7 +247,7 @@ async function driveSnapshotPacking(
     for (let attempt = 0; attempt < 3 && !next; attempt += 1) {
       try {
         if (useStream) {
-          const response = await fetch(workerUrl('/api/snapshot-continue'), {
+          const response = await workerFetch('/api/snapshot-continue', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -260,7 +260,7 @@ async function driveSnapshotPacking(
           next = await parseSnapshotStream(response, onProgress);
         }
         if (!next) {
-          const response = await fetch(workerUrl('/api/snapshot-continue'), {
+          const response = await workerFetch('/api/snapshot-continue', {
             method: 'POST',
             headers: {
               ...jsonHeaders,
@@ -309,7 +309,7 @@ async function fetchAssetBatch(
 ): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   try {
-    const response = await fetch(workerUrl('/api/fetch-assets'), {
+    const response = await workerFetch('/api/fetch-assets', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       cache: 'no-store',
@@ -414,7 +414,7 @@ export async function requestFramePack(
   advanced: boolean,
 ): Promise<PackedFrameResult> {
   try {
-    const response = await fetch(workerUrl('/api/frame'), {
+    const response = await workerFetch('/api/frame', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       cache: 'no-store',
@@ -486,8 +486,8 @@ export async function requestSnapshot(
         try {
           const advancedQuery = mode === 'advanced' ? '&advanced=1' : '';
           const forceQuery = force ? '&force=1' : '';
-          const snapshotUrl = workerUrl(`/api/snapshot?url=${encodeURIComponent(key)}${advancedQuery}${forceQuery}`);
-          const response = await fetch(snapshotUrl, {
+          const snapshotPath = `/api/snapshot?url=${encodeURIComponent(key)}${advancedQuery}${forceQuery}`;
+          const response = await workerFetch(snapshotPath, {
             method: 'GET',
             headers: { Accept: onProgress ? 'application/x-ndjson' : 'application/json' },
             cache: 'no-store',
@@ -495,7 +495,7 @@ export async function requestSnapshot(
           });
           result = await parseSnapshotStream(response, onProgress);
           if (!result && onProgress) {
-            const fallback = await fetch(snapshotUrl, {
+            const fallback = await workerFetch(snapshotPath, {
               method: 'GET',
               headers: { Accept: 'application/json' },
               cache: 'no-store',
@@ -518,7 +518,7 @@ export async function requestSnapshot(
         const browserCopy = await fetchPageInBrowser(key);
         if (browserCopy) {
           try {
-            const posted = await fetch(workerUrl('/api/snapshot'), {
+            const posted = await workerFetch('/api/snapshot', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',

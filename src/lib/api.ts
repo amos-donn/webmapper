@@ -1,12 +1,12 @@
 import type { PageResponse } from '../../shared/types';
-import { workerUrl } from './worker';
+import { workerFetch } from './worker';
 
 export async function requestPage(url: string): Promise<PageResponse> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 25_000);
 
   try {
-    const response = await fetch(workerUrl(`/api/page?url=${encodeURIComponent(url)}`), {
+    const response = await workerFetch(`/api/page?url=${encodeURIComponent(url)}`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       cache: 'no-store',
