@@ -36,7 +36,7 @@ type SnapshotApiResult = SnapshotResponse | PendingPack;
 const memorySnapshots = new Map<string, CachedSnapshot>();
 const inflight = new Map<string, Promise<SnapshotResponse>>();
 const ASSET_BATCH_SIZE = 16;
-const ASSET_BATCH_CONCURRENCY = 8;
+const ASSET_BATCH_CONCURRENCY = 4;
 
 // Large media files and data files make a single response huge. Split them
 // into smaller groups so every fetch-assets call succeeds.
@@ -321,30 +321,37 @@ async function fetchAssetBatch(
   signal: AbortSignal,
 ): Promise<Map<string, string>> {
   const found = new Map<string, string>();
-  try {
-    const response = await workerFetch('/api/fetch-assets', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      cache: 'no-store',
-      body: JSON.stringify({
-        pageUrl,
-        items: assets.map((asset) => ({ url: asset.url, kind: asset.kind })),
-      }),
-      signal,
-    });
-    const data = (await response.json()) as {
-      ok?: boolean;
-      results?: Array<{ url?: string; dataUrl?: string }>;
-    };
-    if (data && Array.isArray(data.results)) {
-      for (const item of data.results) {
-        if (item && typeof item.url === 'string' && typeof item.dataUrl === 'string') {
-          found.set(item.url, item.dataUrl);
+  let remaining = assets;
+  for (let attempt = 0; attempt < 2 && remaining.length > 0 && !signal.aborted; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+    }
+    try {
+      const response = await workerFetch('/api/fetch-assets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          pageUrl,
+          items: remaining.map((asset) => ({ url: asset.url, kind: asset.kind })),
+        }),
+        signal,
+      });
+      const data = (await response.json()) as {
+        ok?: boolean;
+        results?: Array<{ url?: string; dataUrl?: string }>;
+      };
+      if (data && Array.isArray(data.results)) {
+        for (const item of data.results) {
+          if (item && typeof item.url === 'string' && typeof item.dataUrl === 'string') {
+            found.set(item.url, item.dataUrl);
+          }
         }
       }
+    } catch {
+      // Try this small batch once more below; missing assets fall back to blank.
     }
-  } catch {
-    // Missing assets fall back to a tiny blank data URL, never a live request.
+    remaining = remaining.filter((asset) => !found.has(asset.url));
   }
   return found;
 }
