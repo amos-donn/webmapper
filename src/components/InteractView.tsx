@@ -1055,42 +1055,54 @@ export function InteractView({
           void (async () => {
             const frameEl = frameRef.current;
             if (!frameEl) return;
-            for (let index = 0; index < entries.length; index += 8) {
-              const batch = entries.slice(index, index + 8);
-              try {
-                const response = await workerFetch('/api/fetch-assets', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                  cache: 'no-store',
-                  body: JSON.stringify({
-                    pageUrl,
-                    items: batch.map(([url, itemKind]) => ({ url, kind: itemKind })),
-                  }),
-                });
-                const result = (await response.json()) as {
-                  ok?: boolean;
-                  results?: Array<{ url?: string; dataUrl?: string }>;
-                };
-                const assets: Record<string, string> = {};
-                if (result && Array.isArray(result.results)) {
-                  for (const item of result.results) {
-                    if (item && typeof item.url === 'string' && typeof item.dataUrl === 'string') {
-                      assets[item.url] = item.dataUrl;
+            const batches: Array<Array<[string, string]>> = [];
+            let entryIndex = 0;
+            while (entryIndex < entries.length) {
+              const [entryUrl, entryKind] = entries[entryIndex];
+              const isMedia = entryKind === 'media' || /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(entryUrl);
+              const size = isMedia ? 1 : 6;
+              batches.push(entries.slice(entryIndex, entryIndex + size));
+              entryIndex += size;
+            }
+            for (const batch of batches) {
+              let assets: Record<string, string> = {};
+              for (let attempt = 0; attempt < 2 && Object.keys(assets).length === 0; attempt += 1) {
+                if (attempt > 0) await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+                try {
+                  const response = await workerFetch('/api/fetch-assets', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                    cache: 'no-store',
+                    body: JSON.stringify({
+                      pageUrl,
+                      items: batch.map(([url, itemKind]) => ({ url, kind: itemKind })),
+                    }),
+                  });
+                  if (!response.ok) continue;
+                  const result = (await response.json()) as {
+                    ok?: boolean;
+                    results?: Array<{ url?: string; dataUrl?: string }>;
+                  };
+                  if (result && Array.isArray(result.results)) {
+                    for (const item of result.results) {
+                      if (item && typeof item.url === 'string' && typeof item.dataUrl === 'string') {
+                        assets[item.url] = item.dataUrl;
+                      }
                     }
                   }
+                } catch {
+                  // Retry a failed lazy fetch once, then leave the item blank.
                 }
-                for (const [url, itemKind] of batch) {
-                  const dataUrl = assets[url];
-                  if (dataUrl) recordCaptured(pageUrl, url, itemKind, dataUrl);
-                }
-                if (Object.keys(assets).length > 0) {
-                  frameEl.contentWindow?.postMessage(
-                    { source: 'webmapper-host', type: 'provide-assets', assets },
-                    '*',
-                  );
-                }
-              } catch {
-                // Missing side assets stay as placeholders; no live request is made.
+              }
+              for (const [url, itemKind] of batch) {
+                const dataUrl = assets[url];
+                if (dataUrl) recordCaptured(pageUrl, url, itemKind, dataUrl);
+              }
+              if (Object.keys(assets).length > 0) {
+                frameEl.contentWindow?.postMessage(
+                  { source: 'webmapper-host', type: 'provide-assets', assets },
+                  '*',
+                );
               }
             }
           })();

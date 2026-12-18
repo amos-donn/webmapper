@@ -1408,11 +1408,16 @@ var blockedSent=0;
 var scrollOnly=false;
 var wmScrollStyle=null;
 var pathIndex={};
+var wmAbsCache={},wmAbsCacheCount=0;
 function absoluteUrl(raw){
+  var str;
   try{
-    var str=String(raw);
+    str=String(raw);
     if(str.indexOf('data:,wm-pending-')===0) str=str.slice(6);
-    return new URL(str, PAGE_URL).href.split('#')[0];
+    if(Object.prototype.hasOwnProperty.call(wmAbsCache,str)) return wmAbsCache[str];
+    var resolved=new URL(str, PAGE_URL).href.split('#')[0];
+    if(wmAbsCacheCount<600){ wmAbsCache[str]=resolved; wmAbsCacheCount+=1; }
+    return resolved;
   }catch(e){return '';}
 }
 function addPathIndex(target, url){
@@ -1937,7 +1942,7 @@ function wmRequestFrame(el,u){
   if(WM_FRAME_SEQ>=24){ wmFrameError(el,'limit'); return; }
   var id=++WM_FRAME_SEQ;
   var done=false;
-  var timer=setTimeout(function(){ if(done)return; done=true; delete WM_FRAME_REQS[id]; wmFrameError(el,'timeout'); },16000);
+  var timer=setTimeout(function(){ if(done)return; done=true; delete WM_FRAME_REQS[id]; wmFrameError(el,'timeout'); },45000);
   WM_FRAME_REQS[id]={el:el,resolve:function(res){
     if(done) return;
     done=true; clearTimeout(timer); delete WM_FRAME_REQS[id];
@@ -1995,11 +2000,24 @@ function wmScanFrames(root){
 }
 try{
   if(window.MutationObserver && document.documentElement){
+    var wmFrameQueue=[],wmFrameQueued=false;
+    var wmFlushFrameQueue=function(){
+      wmFrameQueued=false;
+      var q=wmFrameQueue; wmFrameQueue=[];
+      for(var i=0;i<q.length;i++){
+        try{ if(q[i].nodeType===1) wmHandleFrameElement(q[i]); }catch(e){}
+      }
+    };
+    var wmQueueFrame=function(el){
+      if(!el||el.nodeType!==1) return;
+      if(wmFrameQueue.length<120 && wmFrameQueue.indexOf(el)<0) wmFrameQueue.push(el);
+      if(!wmFrameQueued){ wmFrameQueued=true; setTimeout(wmFlushFrameQueue,0); }
+    };
     var wmFrameObserver=new MutationObserver(function(records){
       for(var i=0;i<records.length;i++){
         var rec=records[i];
-        if(rec.type==='attributes'){ if(rec.target&&rec.target.nodeType===1) wmHandleFrameElement(rec.target); }
-        else if(rec.addedNodes){ for(var j=0;j<rec.addedNodes.length;j++){ var n=rec.addedNodes[j]; if(n.nodeType===1) wmScanFrames(n); } }
+        if(rec.type==='attributes'){ if(rec.target&&rec.target.nodeType===1 && /^(iframe|frame|frameset)$/i.test(rec.target.tagName||'')) wmQueueFrame(rec.target); }
+        else if(rec.addedNodes){ for(var j=0;j<rec.addedNodes.length;j++){ var n=rec.addedNodes[j]; if(n.nodeType===1 && (/^(iframe|frame|frameset)$/i.test(n.tagName||'') || (n.querySelector&&n.querySelector('iframe,frame,frameset')))) wmScanFrames(n); } }
       }
     });
     wmFrameObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','srcdoc']});
@@ -2080,14 +2098,14 @@ function assetUrl(raw){
   if(!u) return raw;
   if(Object.prototype.hasOwnProperty.call(WM_ASSETS,u)) return resolvePendingValue(WM_ASSETS[u]);
   try{var p=new URL(u); var k=p.pathname+p.search; if(pathAssetIndex[k]) return resolvePendingValue(WM_ASSETS[pathAssetIndex[k]]);}catch(e){}
-  if(u && /^https?:/i.test(u) && /\.(?:png|jpe?g|webp|gif|svg|avif|ico|bmp|woff2?|ttf|otf|mp4|webm|mp3|ogg|m4a|css)(?:[?#]|$)/i.test(u)) reportMissingAsset(u);
+  if(u && /^https?:/i.test(u) && /\.(?:png|jpe?g|webp|gif|svg|avif|ico|bmp|woff2?|ttf|otf|mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov|css)(?:[?#]|$)/i.test(u)) reportMissingAsset(u);
   return raw;
 }
 function reportMissingAsset(u){
-  if(!u||missingCount>=120||missingAssets[u]) return;
+  if(!u||missingCount>=160||missingAssets[u]) return;
   var kind='image';
   if(/\.(?:woff2?|ttf|otf)(?:[?#]|$)/i.test(u)) kind='font';
-  else if(/\.(?:mp4|webm|mp3|ogg|m4a)(?:[?#]|$)/i.test(u)) kind='media';
+  else if(/\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(u)) kind='media';
   else if(/\.css(?:[?#]|$)/i.test(u)) kind='css';
   missingAssets[u]=true;
   missingCount++;
@@ -2220,8 +2238,33 @@ hookAssetProp(window.HTMLImageElement&&HTMLImageElement.prototype,'src',assetUrl
 hookAssetProp(window.HTMLImageElement&&HTMLImageElement.prototype,'srcset',rewriteSrcset);
 hookAssetProp(window.HTMLSourceElement&&HTMLSourceElement.prototype,'src',assetUrl);
 hookAssetProp(window.HTMLSourceElement&&HTMLSourceElement.prototype,'srcset',rewriteSrcset);
-hookAssetProp(window.HTMLMediaElement&&HTMLMediaElement.prototype,'src',assetUrl);
+var wmMediaEls=[];
+try{
+  var wmNativeMediaSrc=window.HTMLMediaElement&&Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'src');
+  if(wmNativeMediaSrc&&wmNativeMediaSrc.set&&wmNativeMediaSrc.get){
+    Object.defineProperty(HTMLMediaElement.prototype,'src',{configurable:true,enumerable:wmNativeMediaSrc.enumerable,get:wmNativeMediaSrc.get,set:function(value){
+      try{
+        if(wmMediaEls.length<80&&wmMediaEls.indexOf(this)<0) wmMediaEls.push(this);
+        var mapped=assetUrl(value);
+        return wmNativeMediaSrc.set.call(this,mapped);
+      }catch(e){ return wmNativeMediaSrc.set.call(this,value); }
+    }});
+  }
+}catch(e){}
 hookAssetProp(window.HTMLMediaElement&&HTMLMediaElement.prototype,'poster',assetUrl);
+try{
+  var wmNativePlay=window.HTMLMediaElement&&HTMLMediaElement.prototype.play;
+  if(typeof wmNativePlay==='function'){
+    HTMLMediaElement.prototype.play=function(){
+      this.__wmWantsPlay=true;
+      try{
+        var result=wmNativePlay.apply(this,arguments);
+        if(result&&typeof result.catch==='function') result.catch(function(){});
+        return result;
+      }catch(e){ return Promise.resolve(); }
+    };
+  }
+}catch(e){}
 hookAssetProp(window.HTMLScriptElement&&HTMLScriptElement.prototype,'src',scriptUrl);
 hookAssetProp(window.HTMLLinkElement&&HTMLLinkElement.prototype,'href',assetUrl);
 try{
@@ -2546,6 +2589,14 @@ function rewriteAssetTree(root){
       var href=el.getAttribute('href');
       if(href){var mapped=assetUrl(href); if(mapped!==href) origSetAttribute.call(el,'href',mapped);}
     }
+    if(tag==='video'||tag==='audio'){
+      try{
+        if(el.getAttribute('src')||el.querySelector('source')){
+          if(el.getAttribute('src')&&el.getAttribute('src').indexOf('data:')===0){ try{el.load();}catch(e){} }
+          if(el.__wmWantsPlay){ var pp=el.play(); if(pp&&typeof pp.catch==='function') pp.catch(function(){}); }
+        }
+      }catch(e){}
+    }
     var styleAttr=el.getAttribute('style');
     if(styleAttr){
       var fixedStyle=rewriteStyleText(styleAttr);
@@ -2564,21 +2615,37 @@ function rewriteAssetTree(root){
 }
 var wmAssetObserverStarted=false;
 function startAssetTreeFix(){
+  var treeQueue=[],treeQueued=false;
+  function queueTree(node){
+    if(!node||(node.nodeType!==1&&node.nodeType!==3)) return;
+    var target=node.nodeType===3?node.parentNode:node;
+    if(!target||target.nodeType!==1) return;
+    if(treeQueue.length<80&&treeQueue.indexOf(target)<0) treeQueue.push(target);
+    if(treeQueued) return;
+    treeQueued=true;
+    setTimeout(function(){
+      treeQueued=false;
+      var q=treeQueue; treeQueue=[];
+      for(var qi=0;qi<q.length;qi++){ try{ rewriteAssetTree(q[qi]); }catch(e){} }
+    },0);
+  }
   rewriteAssetTree(document);
   if(wmAssetObserverStarted||!window.MutationObserver) return;
   wmAssetObserverStarted=true;
   try{
     var observer=new MutationObserver(function(records){
-      records.forEach(function(record){
+      for(var ri=0;ri<records.length;ri++){
+        var record=records[ri];
         if(record.type==='childList'){
-          record.addedNodes.forEach(function(node){
-            if(node.nodeType===1) rewriteAssetTree(node);
-            else if(node.nodeType===3 && node.parentNode) rewriteAssetTree(node.parentNode);
-          });
-        } else if(record.type==='attributes' && record.target){
-          rewriteAssetTree(record.target);
+          for(var ni=0;ni<record.addedNodes.length;ni++){
+            var node=record.addedNodes[ni];
+            if(node.nodeType===1) queueTree(node);
+            else if(node.nodeType===3&&node.parentNode) queueTree(node.parentNode);
+          }
+        } else if(record.type==='attributes'&&record.target){
+          queueTree(record.target);
         }
-      });
+      }
     });
     observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','srcset','poster','href','style']});
   }catch(e){}
@@ -2729,7 +2796,10 @@ window.addEventListener('message',function(ev){
     Object.keys(d.assets).forEach(function(u){
       if(typeof d.assets[u]==='string'){ WM_ASSETS[u]=d.assets[u]; changed=true; }
     });
-    if(changed){ rebuildResourceIndexes(); rewriteAssetTree(document); }
+    if(changed){
+      rebuildResourceIndexes(); rewriteAssetTree(document);
+      for(var mi=0;mi<wmMediaEls.length;mi++){ try{ rewriteAssetTree(wmMediaEls[mi]); }catch(e){} }
+    }
   }catch(e){}
   wmBroadcastHostMessage({source:'webmapper-host',type:'provide-assets',assets:d.assets});
 });
@@ -3760,7 +3830,12 @@ async function packHtml(
     const url = resolveHttp(raw, baseUrl.href);
     if (!url) return null;
     if (isTrackerUrl(url)) return null;
-    return ctx.assetDataUrls.get(url) ?? null;
+    const mapped = ctx.assetDataUrls.get(url);
+    if (mapped) return mapped;
+    // Media is loaded on demand by the running frame, so keep its live URL
+    // in the HTML. The runtime asks the host to fetch it when it is needed.
+    if (_hint === 'media') return raw.trim();
+    return null;
   };
 
   for (const task of preloadTasks) {
@@ -4526,7 +4601,8 @@ export async function fetchPendingAssets(
     const resolved = resolveHttp(rawUrl, pageUrl);
     if (!resolved) return { url: rawUrl, error: 'invalid' };
     if (isTrackerUrl(resolved)) return { url: rawUrl, error: 'tracker' };
-    if (MEDIA_EXT_RE.test(resolved) || /^media$/i.test(item.kind ?? '')) return { url: rawUrl, error: 'deferred-media' };
+    const mediaLimit =
+      MEDIA_EXT_RE.test(resolved) || /^media$/i.test(item.kind ?? '') ? 12_000_000 : MAX_PENDING_ASSET_BYTES;
     const cachedAsset = pendingAssetCache.get(resolved);
     if (cachedAsset && cachedAsset.expires > Date.now()) {
       return { url: rawUrl, dataUrl: cachedAsset.dataUrl };
@@ -4589,7 +4665,7 @@ export async function fetchPendingAssets(
       return { url: rawUrl, error: `http-${response?.status ?? 0}` };
     }
     const lengthHeader = Number(response.headers.get('content-length') ?? '0');
-    if (Number.isFinite(lengthHeader) && lengthHeader > MAX_PENDING_ASSET_BYTES) {
+    if (Number.isFinite(lengthHeader) && lengthHeader > mediaLimit) {
       try {
         await response.body?.cancel();
       } catch {
@@ -4603,7 +4679,7 @@ export async function fetchPendingAssets(
     } catch {
       return { url: rawUrl, error: 'read-error' };
     }
-    if (buffer.byteLength > MAX_PENDING_ASSET_BYTES) return { url: rawUrl, error: 'too-large' };
+    if (buffer.byteLength > mediaLimit) return { url: rawUrl, error: 'too-large' };
     const headerMime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     const mime = headerMime && headerMime !== 'application/octet-stream' ? headerMime : extensionMime(resolved) || 'application/octet-stream';
     const dataUrl = `data:${mime};base64,${toBase64(new Uint8Array(buffer))}`;
