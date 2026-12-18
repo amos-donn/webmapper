@@ -67,18 +67,23 @@ async function jsonTextMaybeGzip(text: string, request: Request, status = 200): 
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
   };
-  if (text.length > 20_000 && /\bgzip\b/i.test(request.headers.get('accept-encoding') ?? '')) {
+  // Compress small bodies. Large pack sessions and snapshots go out as plain
+  // JSON: compressing them inside the Worker (buffered or streamed) added CPU
+  // and memory pressure that hit the free-plan limits on big pages.
+  if (
+    text.length > 20_000 &&
+    text.length <= 300_000 &&
+    /\bgzip\b/i.test(request.headers.get('accept-encoding') ?? '')
+  ) {
     try {
       const source = new Response(text).body;
       if (source) {
-        // Stream the compressed body instead of buffering it. Large snapshots
-        // used to hold the full text, the stream chunks and the compressed
-        // bytes at the same time, which hit the Worker memory limit.
         const compressed = source.pipeThrough(new CompressionStream('gzip'));
+        const bytes = await new Response(compressed).arrayBuffer();
         headers['Content-Encoding'] = 'gzip';
         headers['X-WM-Gzip'] = '1';
         headers.Vary = 'Accept-Encoding';
-        return new Response(compressed, { status, headers });
+        return new Response(bytes, { status, headers });
       }
     } catch {
       // Fall back to the plain body below.
