@@ -1917,15 +1917,10 @@ function wmSetFrameDoc(el,html){
   wmInternalFrameSet=true;
   var ok=false;
   try{
-    if(window.__wmFrameNested){
-      el.removeAttribute('src');
-      origSetAttribute.call(el,'srcdoc',doc);
-    } else {
-      var url=URL.createObjectURL(new Blob([doc],{type:'text/html'}));
-      WM_FRAME_BLOBS[url]=true;
-      el.removeAttribute('srcdoc');
-      origSetAttribute.call(el,'src',url);
-    }
+    var url=URL.createObjectURL(new Blob([doc],{type:'text/html'}));
+    WM_FRAME_BLOBS[url]=true;
+    el.removeAttribute('srcdoc');
+    origSetAttribute.call(el,'src',url);
     ok=true;
   }catch(e){}
   wmInternalFrameSet=false;
