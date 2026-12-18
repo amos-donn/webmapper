@@ -75,9 +75,13 @@ function snapshotKey(url: string): string {
 }
 
 /** Build a Worker frame-shell URL that serves the offline snapshot CSP. */
-export function frameShellUrl(_pageUrl: string, nonce: number): string {
+export function frameShellUrl(pageUrl: string, nonce: number): string {
   try {
-    const local = new URL(workerUrl('/frame-shell'));
+    const dest = new URL(pageUrl);
+    const local = new URL(workerUrl(dest.pathname || '/'));
+    dest.searchParams.forEach((value, key) => {
+      if (key !== '__wm_frame' && key !== '__wm_frame_n') local.searchParams.set(key, value);
+    });
     local.searchParams.set('__wm_frame', '1');
     if (nonce > 0) local.searchParams.set('__wm_frame_n', String(nonce));
     return local.toString();

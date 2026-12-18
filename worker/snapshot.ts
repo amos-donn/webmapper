@@ -693,6 +693,10 @@ function finalizeCss(css: string, assets: Map<string, string>): string {
 }
 
 function looksLikeTrackerScript(code: string): boolean {
+  // Large inline scripts are usually the app bootstrap or its preloaded
+  // state. They can mention analytics domains in their config, so do not drop
+  // them just because a tracker domain appears in the text.
+  if (code.trim().length > 40_000) return false;
   return (
     TRACKER_RE.test(code) ||
     /\bgtag\s*\(\s*['"]config['"]/.test(code) ||
@@ -4449,6 +4453,7 @@ export interface LiveApiProxyResult {
   mime?: string;
   url?: string;
   bodyBase64?: string;
+  setCookies?: string[];
   error?: string;
 }
 
@@ -4461,10 +4466,27 @@ const LIVE_API_HEADERS = new Set([
   'x-support-proto-version',
   'x-client-version',
   'x-config-group',
+  'cookie',
+  'authorization',
+  'x-csrf-token',
 ]);
 const LIVE_API_MAX_BODY_BYTES = 1_000_000;
-const LIVE_API_MAX_RESPONSE_BYTES = 4_000_000;
-const LIVE_API_TIMEOUT_MS = 9_000;
+const LIVE_API_MAX_RESPONSE_BYTES = 6_000_000;
+const LIVE_API_TIMEOUT_MS = 12_000;
+
+function liveSetCookies(response: Response): string[] {
+  try {
+    const headers = response.headers as Headers & { getSetCookie?: () => string[] };
+    if (typeof headers.getSetCookie === 'function') {
+      const list = headers.getSetCookie();
+      if (Array.isArray(list) && list.length > 0) return list;
+    }
+  } catch {
+    // Fall back to the single combined header below.
+  }
+  const single = response.headers.get('set-cookie');
+  return single ? [single] : [];
+}
 const LIVE_API_MAX_REDIRECTS = 3;
 
 function liveBase64ToBytes(base64: string): Uint8Array | null {
@@ -4517,6 +4539,7 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
 
   let currentMethod = method;
   let finalResponse: Response | null = null;
+  const setCookies: string[] = [];
   for (let hop = 0; hop <= LIVE_API_MAX_REDIRECTS; hop += 1) {
     let response: Response;
     try {
@@ -4530,6 +4553,7 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
     } catch {
       return { ok: false, error: 'network' };
     }
+    for (const cookie of liveSetCookies(response)) setCookies.push(cookie.slice(0, 2000));
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location');
       try {
@@ -4579,7 +4603,15 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
       return { ok: false, error: 'read-error' };
     }
   }
-  return { ok: true, status, statusText, mime, url: target, bodyBase64: toBase64(bytes) };
+  return {
+    ok: true,
+    status,
+    statusText,
+    mime,
+    url: target,
+    bodyBase64: toBase64(bytes),
+    ...(setCookies.length > 0 ? { setCookies: setCookies.slice(0, 20) } : {}),
+  };
 }
 
 const PENDING_ASSET_CACHE_TTL_MS = 5 * 60 * 1000;

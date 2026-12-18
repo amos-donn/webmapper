@@ -479,6 +479,7 @@ export function InteractView({
   const requestSeqRef = useRef(0);
   const missingQueueRef = useRef<Map<string, string>>(new Map());
   const missingTimerRef = useRef<number | null>(null);
+  const siteCookiesRef = useRef<Map<string, Map<string, string>>>(new Map());
 
   useEffect(
     () => () => {
@@ -924,12 +925,23 @@ export function InteractView({
           return;
         }
         const pageUrl = active.url;
+        let originKey = pageUrl;
+        try {
+          originKey = new URL(pageUrl).origin;
+        } catch {
+          // Keep the raw page URL as the isolation key.
+        }
         void (async () => {
           let payload: Record<string, unknown> = { ok: false };
           try {
             const controller = new AbortController();
-            const timer = window.setTimeout(() => controller.abort(), 12_000);
+            const timer = window.setTimeout(() => controller.abort(), 18_000);
             try {
+              const jar = siteCookiesRef.current.get(originKey);
+              const requestHeaders: Record<string, string> = { ...headers };
+              if (jar && jar.size > 0 && !requestHeaders.cookie) {
+                requestHeaders.cookie = [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+              }
               const response = await workerFetch('/api/live-api', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -938,7 +950,7 @@ export function InteractView({
                   pageUrl,
                   url: rawUrl,
                   method,
-                  headers,
+                  headers: requestHeaders,
                   ...(bodyBase64 ? { bodyBase64 } : {}),
                 }),
                 signal: controller.signal,
@@ -950,7 +962,24 @@ export function InteractView({
                 mime?: string;
                 url?: string;
                 bodyBase64?: string;
+                setCookies?: string[];
               };
+              if (result && Array.isArray(result.setCookies)) {
+                const nextJar = new Map(jar ?? []);
+                for (const rawCookie of result.setCookies) {
+                  if (typeof rawCookie !== 'string') continue;
+                  const pair = rawCookie.split(';')[0] ?? '';
+                  const eq = pair.indexOf('=');
+                  if (eq <= 0) continue;
+                  const name = pair.slice(0, eq).trim();
+                  const value = pair.slice(eq + 1).trim();
+                  if (!name || name.length > 120) continue;
+                  if (!value || /max-age=0\b|expires=thu, 01 jan 1970/i.test(rawCookie)) nextJar.delete(name);
+                  else nextJar.set(name, value.slice(0, 900));
+                }
+                if (nextJar.size > 0) siteCookiesRef.current.set(originKey, nextJar);
+                else siteCookiesRef.current.delete(originKey);
+              }
               if (result && result.ok === true) {
                 payload = {
                   ok: true,
