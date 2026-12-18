@@ -1,4 +1,5 @@
 import type { PageResponse } from '../../shared/types';
+import { ignoreRobotsActive } from './settings';
 import { workerFetch } from './worker';
 
 export async function requestPage(url: string): Promise<PageResponse> {
@@ -6,7 +7,8 @@ export async function requestPage(url: string): Promise<PageResponse> {
   const timer = window.setTimeout(() => controller.abort(), 25_000);
 
   try {
-    const response = await workerFetch(`/api/page?url=${encodeURIComponent(url)}`, {
+    const robotsQuery = ignoreRobotsActive() ? '&ignoreRobots=1' : '';
+    const response = await workerFetch(`/api/page?url=${encodeURIComponent(url)}${robotsQuery}`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       cache: 'no-store',

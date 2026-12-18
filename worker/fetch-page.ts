@@ -222,6 +222,8 @@ export interface MapPageOptions {
   captureSource?: boolean;
   /** Skip the static extraction/render pass when only the raw HTML is needed. */
   skipExtract?: boolean;
+  /** User asked to ignore robots.txt after accepting the agreement. */
+  ignoreRobots?: boolean;
 }
 
 export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Promise<PageResponse> {
@@ -252,7 +254,7 @@ export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Pro
       });
     }
 
-    const robots = await checkRobots(current);
+    const robots = options.ignoreRobots ? { allowed: true } : await checkRobots(current);
     if (!robots.allowed) {
       if (robots.reason === 'blocked') {
         return fail('blocked', blockedMessage(403), requestedUrl, {
@@ -298,7 +300,7 @@ export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Pro
       const fallbackUrl = new URL(current.href);
       fallbackUrl.protocol = 'http:';
       if (isPublicHost(fallbackUrl.hostname)) {
-        const fallbackRobots = await checkRobots(fallbackUrl);
+        const fallbackRobots = options.ignoreRobots ? { allowed: true } : await checkRobots(fallbackUrl);
         if (fallbackRobots.allowed) {
           const fallbackResult = await fetchPageHop(fallbackUrl, deadline);
           const fallbackFailed =

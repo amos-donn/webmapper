@@ -4058,8 +4058,9 @@ export async function startSnapshotPack(
   rawUrl: string,
   advanced = false,
   onProgress?: (progress: PackProgress) => void,
+  ignoreRobots = false,
 ): Promise<SnapshotPackRun> {
-  const response = await mapPage(rawUrl, { captureSource: true, skipExtract: true });
+  const response = await mapPage(rawUrl, { captureSource: true, skipExtract: true, ignoreRobots });
   if (!response.ok) {
     return { status: 'done', response: failure(response.code, response.message, response.url, response.finalUrl) };
   }
@@ -4311,6 +4312,19 @@ async function runSnapshotPack(
     packMode: ctx.advanced ? 'advanced' : 'standard',
     packedAt: new Date().toISOString(),
   };
+  // Release the large packing buffers before the response is serialized and
+  // compressed; large pages otherwise cross the Worker memory limit.
+  try {
+    ctx.cache.clear();
+    ctx.assetDataUrls.clear();
+    ctx.moduleSources.clear();
+    ctx.scriptChunks.clear();
+    ctx.workers.clear();
+    session.resources.length = 0;
+    session.sourceHtml = '';
+  } catch {
+    // Ignore cleanup failures.
+  }
   return { status: 'done', response: { ok: true, snapshot, progress: finalProgress } };
 }
 

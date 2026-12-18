@@ -5102,3 +5102,27 @@ textarea {
 .theme-panel.is-embedded .theme-panel-foot {
   padding-top: 2px;
 }
+
+.robots-agreement {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 6px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.12));
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.robots-agreement input {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: currentColor;
+}
+
+.setting-input:disabled + .setting-switch {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

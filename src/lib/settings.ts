@@ -14,6 +14,10 @@ export interface AppSettings {
   cloudMode: boolean;
   /** Full page: clicking a card fetches and renders that whole page on demand. */
   fullPage: boolean;
+  /** Skip robots.txt checks at the user's request after they accept the agreement. */
+  ignoreRobots: boolean;
+  /** When the user accepted the ignore-robots agreement, stored in browser storage. */
+  robotsAcceptedAt: string | null;
 }
 
 export const SETTINGS_KEY = 'webmapper.settings';
@@ -25,10 +29,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   renderFallback: 'compact',
   cloudMode: false,
   fullPage: false,
+  ignoreRobots: false,
+  robotsAcceptedAt: null,
 };
 
 export function normalizeSettings(raw: unknown): AppSettings {
   const input = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const robotsAcceptedAt =
+    typeof input.robotsAcceptedAt === 'string' && input.robotsAcceptedAt.trim()
+      ? input.robotsAcceptedAt
+      : null;
   return {
     crossLinks: typeof input.crossLinks === 'boolean' ? input.crossLinks : DEFAULT_SETTINGS.crossLinks,
     crossLinkMode: input.crossLinkMode === 'site' ? 'site' : 'exact',
@@ -37,7 +47,18 @@ export function normalizeSettings(raw: unknown): AppSettings {
     renderFallback: input.renderFallback === 'retry' ? 'retry' : 'compact',
     cloudMode: typeof input.cloudMode === 'boolean' ? input.cloudMode : DEFAULT_SETTINGS.cloudMode,
     fullPage: typeof input.fullPage === 'boolean' ? input.fullPage : DEFAULT_SETTINGS.fullPage,
+    ignoreRobots:
+      input.ignoreRobots === true && robotsAcceptedAt !== null
+        ? true
+        : DEFAULT_SETTINGS.ignoreRobots,
+    robotsAcceptedAt,
   };
+}
+
+/** True only when the toggle is on and a saved agreement exists in this browser. */
+export function ignoreRobotsActive(): boolean {
+  const settings = readSettings();
+  return settings.ignoreRobots === true && Boolean(settings.robotsAcceptedAt);
 }
 
 export function readSettings(): AppSettings {

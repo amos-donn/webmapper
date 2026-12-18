@@ -146,6 +146,7 @@ export function MapBar({
   const [panel, setPanel] = useState<Panel>(null);
   const [siteMenu, setSiteMenu] = useState<{ site: string; top: number; left: number } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [robotsAgreed, setRobotsAgreed] = useState(false);
   const siteMenuRef = useRef<HTMLDivElement>(null);
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const deleteConfirmRef = useRef<HTMLButtonElement>(null);
@@ -1156,7 +1157,53 @@ export function MapBar({
                 </label>
                 <p className="setting-hint">
                   Off: external links are listed, not fetched. On: Crawl and Expand fetch them into their
-                  own site clusters, one at a time, respecting robots.txt.
+                  own site clusters, one at a time{settings.ignoreRobots ? '.' : ', respecting robots.txt.'}
+                </p>
+              </div>
+
+              <div className="setting-field" data-ignore-robots-setting="true">
+                <label className="setting-row">
+                  <span className="setting-label">Ignore robots.txt</span>
+                  <input
+                    type="checkbox"
+                    className="setting-input"
+                    checked={settings.ignoreRobots}
+                    disabled={!settings.ignoreRobots && !robotsAgreed}
+                    onChange={(event) => {
+                      if (event.target.checked) {
+                        if (!robotsAgreed && !settings.robotsAcceptedAt) return;
+                        onSettingsChange({
+                          ignoreRobots: true,
+                          robotsAcceptedAt: settings.robotsAcceptedAt || new Date().toISOString(),
+                        });
+                      } else {
+                        onSettingsChange({ ignoreRobots: false });
+                      }
+                    }}
+                    data-setting="ignoreRobots"
+                  />
+                  <span className="setting-switch" aria-hidden="true">
+                    <span className="setting-knob" />
+                  </span>
+                </label>
+                {!settings.ignoreRobots ? (
+                  <label className="robots-agreement">
+                    <input
+                      type="checkbox"
+                      checked={robotsAgreed}
+                      onChange={(event) => setRobotsAgreed(event.target.checked)}
+                      data-robots-agreement="true"
+                    />
+                    <span>
+                      Webmapper will ignore robots.txt at my request. This goes against the site owner&rsquo;s
+                      stated wishes. I take full responsibility.
+                    </span>
+                  </label>
+                ) : null}
+                <p className="setting-hint">
+                  {settings.ignoreRobots
+                    ? 'On: Webmapper skips robots.txt checks for Map and Interact at your request. It still never passes bot challenges or CAPTCHAs.'
+                    : 'Off by default. Tick the agreement first to turn it on. This does not unlock bot checks or CAPTCHAs.'}
                 </p>
               </div>
 

@@ -71,12 +71,14 @@ async function jsonTextMaybeGzip(text: string, request: Request, status = 200): 
     try {
       const source = new Response(text).body;
       if (source) {
+        // Stream the compressed body instead of buffering it. Large snapshots
+        // used to hold the full text, the stream chunks and the compressed
+        // bytes at the same time, which hit the Worker memory limit.
         const compressed = source.pipeThrough(new CompressionStream('gzip'));
-        const bytes = await new Response(compressed).arrayBuffer();
         headers['Content-Encoding'] = 'gzip';
         headers['X-WM-Gzip'] = '1';
         headers.Vary = 'Accept-Encoding';
-        return new Response(bytes, { status, headers });
+        return new Response(compressed, { status, headers });
       }
     } catch {
       // Fall back to the plain body below.
@@ -110,7 +112,7 @@ function rememberPage(key: string, entry: CachedPage): void {
   pageCache.set(key, entry);
 }
 
-async function cachedPage(key: string, target: string): Promise<CachedPage> {
+async function cachedPage(key: string, target: string, ignoreRobots = false): Promise<CachedPage> {
   const cached = pageCache.get(key);
   if (cached && cached.expires > Date.now()) return cached;
   let pending = pageInflight.get(key);
@@ -118,7 +120,7 @@ async function cachedPage(key: string, target: string): Promise<CachedPage> {
     pending = (async () => {
       let result: PageResponse;
       try {
-        result = await mapPage(target);
+        result = await mapPage(target, { ignoreRobots });
       } catch {
         result = {
           ok: false,
@@ -468,16 +470,17 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         return badRequest('That web address is too long.', target.slice(0, 300));
       }
 
-      const cacheKey = canonicalUrlKey(target.trim());
-      const cached = await cachedPage(cacheKey, target);
+      const ignoreRobots = url.searchParams.get('ignoreRobots') === '1';
+      const cacheKey = `${ignoreRobots ? 'ignore-robots:' : ''}${canonicalUrlKey(target.trim())}`;
+      const cached = await cachedPage(cacheKey, target, ignoreRobots);
       return jsonText(cached.json);
     }
 
     if (url.pathname === '/api/snapshot') {
       if (request.method === 'POST') {
-        let body: { url?: unknown; requestedUrl?: unknown; html?: unknown; advanced?: unknown };
+        let body: { url?: unknown; requestedUrl?: unknown; html?: unknown; advanced?: unknown; ignoreRobots?: unknown };
         try {
-          body = (await request.json()) as { url?: unknown; requestedUrl?: unknown; html?: unknown; advanced?: unknown };
+          body = (await request.json()) as { url?: unknown; requestedUrl?: unknown; html?: unknown; advanced?: unknown; ignoreRobots?: unknown };
         } catch {
           return badRequest('Webmapper could not read the browser copy of this page.', '');
         }
@@ -499,6 +502,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         }
         const requestedKey = canonicalUrlKey(requestedNorm);
         const advanced = body.advanced === true;
+        const ignoreRobots = body.ignoreRobots === true;
+        const snapshotPrefix = `${ignoreRobots ? 'ignore-robots:' : ''}${advanced ? 'advanced:' : 'standard:'}`;
         if (acceptsSnapshotStream(request)) {
           return streamSnapshotRun(async (report) => {
             const run = await startSnapshotFromHtml(
@@ -509,7 +514,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
               report,
             );
             if (run.status === 'done') {
-              storeSnapshotResult(`${advanced ? 'advanced:' : 'standard:'}${requestedKey}`, run.response);
+              storeSnapshotResult(`${snapshotPrefix}${requestedKey}`, run.response);
             }
             return run;
           }, 'page');
@@ -519,7 +524,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           return await pendingResponse(run.session, run.pendingCount, request, run.progress);
         }
         return await jsonTextMaybeGzip(
-          storeSnapshotResult(`${advanced ? 'advanced:' : 'standard:'}${requestedKey}`, run.response),
+          storeSnapshotResult(`${snapshotPrefix}${requestedKey}`, run.response),
           request,
         );
       }
@@ -540,17 +545,18 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
 
       const advanced = url.searchParams.get('advanced') === '1' || url.searchParams.get('mode') === 'game';
       const force = url.searchParams.get('force') === '1';
-      const cacheKey = `${advanced ? 'advanced:' : 'standard:'}${canonicalUrlKey(target.trim())}`;
+      const ignoreRobots = url.searchParams.get('ignoreRobots') === '1';
+      const cacheKey = `${ignoreRobots ? 'ignore-robots:' : ''}${advanced ? 'advanced:' : 'standard:'}${canonicalUrlKey(target.trim())}`;
       const cached = snapshotCache.get(cacheKey);
       if (!force && cached && cached.expires > Date.now()) return jsonTextMaybeGzip(cached.json, request);
       if (acceptsSnapshotStream(request)) {
         return streamSnapshotRun(async (report) => {
-          const run = await startSnapshotPack(target.trim(), advanced, report);
+          const run = await startSnapshotPack(target.trim(), advanced, report, ignoreRobots);
           if (run.status === 'done') storeSnapshotResult(cacheKey, run.response);
           return run;
         }, 'page');
       }
-      const run = await startSnapshotPack(target.trim(), advanced);
+      const run = await startSnapshotPack(target.trim(), advanced, undefined, ignoreRobots);
       if (run.status === 'pending') {
         return await pendingResponse(run.session, run.pendingCount, request, run.progress);
       }

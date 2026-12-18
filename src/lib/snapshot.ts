@@ -6,6 +6,7 @@ import type {
   SnapshotResponse,
   SnapshotStreamEvent,
 } from '../../shared/types';
+import { ignoreRobotsActive } from './settings';
 import { workerFetch, workerUrl } from './worker';
 
 type SnapshotProgressListener = (progress: PackProgress) => void;
@@ -418,7 +419,7 @@ export async function requestFramePack(
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       cache: 'no-store',
-      body: JSON.stringify({ pageUrl, frameUrl, advanced }),
+      body: JSON.stringify({ pageUrl, frameUrl, advanced, ignoreRobots: ignoreRobotsActive() }),
     });
     const data = (await response.json()) as PackedFrameResult;
     if (data && typeof data.ok === 'boolean') return data;
@@ -486,7 +487,8 @@ export async function requestSnapshot(
         try {
           const advancedQuery = mode === 'advanced' ? '&advanced=1' : '';
           const forceQuery = force ? '&force=1' : '';
-          const snapshotPath = `/api/snapshot?url=${encodeURIComponent(key)}${advancedQuery}${forceQuery}`;
+          const robotsQuery = ignoreRobotsActive() ? '&ignoreRobots=1' : '';
+          const snapshotPath = `/api/snapshot?url=${encodeURIComponent(key)}${advancedQuery}${forceQuery}${robotsQuery}`;
           const response = await workerFetch(snapshotPath, {
             method: 'GET',
             headers: { Accept: onProgress ? 'application/x-ndjson' : 'application/json' },
@@ -530,6 +532,7 @@ export async function requestSnapshot(
                 requestedUrl: key,
                 html: browserCopy.html,
                 advanced: mode === 'advanced',
+                ignoreRobots: ignoreRobotsActive(),
               }),
               signal: controller.signal,
             });
