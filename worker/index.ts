@@ -174,18 +174,20 @@ function pendingResponse(
   request: Request,
   progress?: PackProgress[],
 ): Promise<Response> {
-  return jsonTextMaybeGzip(
-    JSON.stringify({
-      ok: false,
-      code: 'assets_pending',
-      session,
-      pendingCount,
-      message: 'Webmapper is still packing this page.',
-      ...(progress && progress.length > 0 ? { progress } : {}),
-    }),
-    request,
-    202,
-  );
+  return (async () => {
+    return jsonTextMaybeGzip(
+      JSON.stringify({
+        ok: false,
+        code: 'assets_pending',
+        session,
+        pendingCount,
+        message: 'Webmapper is still packing this page.',
+        ...(progress && progress.length > 0 ? { progress } : {}),
+      }),
+      request,
+      202,
+    );
+  })();
 }
 
 function acceptsSnapshotStream(request: Request): boolean {

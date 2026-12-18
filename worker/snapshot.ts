@@ -4024,8 +4024,8 @@ function collectStageProgress(ctx: PackContext): PackProgress[] {
   return out;
 }
 
-const INITIAL_RUN_FETCH_LIMIT = 12;
-const CONTINUE_RUN_FETCH_LIMIT = 16;
+const INITIAL_RUN_FETCH_LIMIT = 16;
+const CONTINUE_RUN_FETCH_LIMIT = 20;
 const MAX_PENDING_ASSETS_PER_CALL = 16;
 
 function rebuildResourceCache(resources: SnapshotCachedResource[]): Map<string, Promise<ResourceResult>> {
@@ -4476,6 +4476,10 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
   return { ok: true, status, statusText, mime, url: target, bodyBase64: toBase64(bytes) };
 }
 
+const PENDING_ASSET_CACHE_TTL_MS = 5 * 60 * 1000;
+const PENDING_ASSET_CACHE_LIMIT = 120;
+const pendingAssetCache = new Map<string, { expires: number; dataUrl: string }>();
+
 export interface PendingAssetFetchItem {
   url: string;
   kind?: string;
@@ -4499,6 +4503,10 @@ export async function fetchPendingAssets(
     const resolved = resolveHttp(rawUrl, pageUrl);
     if (!resolved) return { url: rawUrl, error: 'invalid' };
     if (isTrackerUrl(resolved)) return { url: rawUrl, error: 'tracker' };
+    const cachedAsset = pendingAssetCache.get(resolved);
+    if (cachedAsset && cachedAsset.expires > Date.now()) {
+      return { url: rawUrl, dataUrl: cachedAsset.dataUrl };
+    }
     const rawHint = typeof item.kind === 'string' ? item.kind : '';
     const mappedHint = rawHint === 'worker' || rawHint === 'script' ? 'js' : rawHint;
     const hint = ['css', 'js', 'image', 'font', 'icon', 'media', 'data'].includes(mappedHint)
@@ -4570,10 +4578,13 @@ export async function fetchPendingAssets(
     if (buffer.byteLength > MAX_ASSET_FILE_BYTES) return { url: rawUrl, error: 'too-large' };
     const headerMime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     const mime = headerMime && headerMime !== 'application/octet-stream' ? headerMime : extensionMime(resolved) || 'application/octet-stream';
-    return {
-      url: rawUrl,
-      dataUrl: `data:${mime};base64,${toBase64(new Uint8Array(buffer))}`,
-    };
+    const dataUrl = `data:${mime};base64,${toBase64(new Uint8Array(buffer))}`;
+    if (pendingAssetCache.size >= PENDING_ASSET_CACHE_LIMIT && !pendingAssetCache.has(resolved)) {
+      const oldest = pendingAssetCache.keys().next().value;
+      if (oldest !== undefined) pendingAssetCache.delete(oldest);
+    }
+    pendingAssetCache.set(resolved, { expires: Date.now() + PENDING_ASSET_CACHE_TTL_MS, dataUrl });
+    return { url: rawUrl, dataUrl };
   });
   return results;
 }

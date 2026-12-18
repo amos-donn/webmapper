@@ -36,7 +36,15 @@ type SnapshotApiResult = SnapshotResponse | PendingPack;
 const memorySnapshots = new Map<string, CachedSnapshot>();
 const inflight = new Map<string, Promise<SnapshotResponse>>();
 const ASSET_BATCH_SIZE = 16;
-const ASSET_BATCH_CONCURRENCY = 6;
+const ASSET_BATCH_CONCURRENCY = 8;
+
+// Large media files and data files make a single response huge. Split them
+// into smaller groups so every fetch-assets call succeeds.
+function assetBatchLimit(kind: string): number {
+  if (kind === 'media') return 1;
+  if (kind === 'data') return 4;
+  return ASSET_BATCH_SIZE;
+}
 const SNAPSHOT_MEMORY_TTL_MS = 5 * 60 * 1000;
 
 function replayProgress(result: unknown, onProgress?: SnapshotProgressListener): void {
@@ -353,8 +361,19 @@ async function hydratePendingAssets(
   onProgress?.({ stage: 'assets', done: 0, total });
   const dataByUrl = new Map<string, string>();
   const batches: PendingAsset[][] = [];
-  for (let index = 0; index < assets.length; index += ASSET_BATCH_SIZE) {
-    batches.push(assets.slice(index, index + ASSET_BATCH_SIZE));
+  let assetIndex = 0;
+  while (assetIndex < assets.length) {
+    const limit = assetBatchLimit(assets[assetIndex].kind);
+    const batch: PendingAsset[] = [];
+    while (
+      assetIndex < assets.length &&
+      batch.length < limit &&
+      assetBatchLimit(assets[assetIndex].kind) === limit
+    ) {
+      batch.push(assets[assetIndex]);
+      assetIndex += 1;
+    }
+    batches.push(batch);
   }
   for (let index = 0; index < batches.length; index += ASSET_BATCH_CONCURRENCY) {
     const group = batches.slice(index, index + ASSET_BATCH_CONCURRENCY);
