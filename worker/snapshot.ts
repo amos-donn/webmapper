@@ -1918,9 +1918,8 @@ function wmSetFrameDoc(el,html){
   var ok=false;
   try{
     if(window.__wmFrameNested){
-      var dataUrl='data:text/html;charset=utf-8,'+encodeURIComponent(doc);
-      el.removeAttribute('srcdoc');
-      origSetAttribute.call(el,'src',dataUrl);
+      el.removeAttribute('src');
+      origSetAttribute.call(el,'srcdoc',doc);
     } else {
       var url=URL.createObjectURL(new Blob([doc],{type:'text/html'}));
       WM_FRAME_BLOBS[url]=true;
@@ -3223,17 +3222,12 @@ async function packHtml(
     el.removeAttribute('data-src');
     el.removeAttribute('srcdoc');
     el.removeAttribute('loading');
-    if (frameDoc.length <= 700000) {
-      // Small frames, including nested ones, load straight from an inline data
-      // URL with the parent HTML, without waiting for a second script pass.
-      el.setAttribute('src', 'data:text/html;charset=utf-8,' + encodeURIComponent(frameDoc));
-      el.setAttribute('data-wm-frame-loaded', 'true');
-    } else {
-      // Large frames load through the runtime as a blob URL from the parent.
-      const frameId = `f${frameSeq++}`;
-      frameDocs[frameId] = frameDoc;
-      el.setAttribute('data-wm-frame-id', frameId);
-    }
+    // Always load child frames through the runtime as blob URLs. Data URLs
+    // inside a sandboxed frame are blocked as about:blank#blocked in Chromium,
+    // which stopped nested game frames from starting.
+    const frameId = `f${frameSeq++}`;
+    frameDocs[frameId] = frameDoc;
+    el.setAttribute('data-wm-frame-id', frameId);
     el.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-presentation allow-orientation-lock allow-pointer-lock allow-downloads');
     const existingAllow = el.getAttribute('allow') ?? '';
     if (!/fullscreen/i.test(existingAllow)) {
