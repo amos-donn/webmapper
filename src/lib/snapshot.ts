@@ -206,7 +206,10 @@ async function fetchPageInBrowser(
 // Large streamed NDJSON responses can be cut short by some edges. Switch large
 // pack sessions to a plain JSON response, which is reliable at the same size.
 const STREAM_POST_MAX_CHARS = 350_000;
-const GZIP_POST_MIN_CHARS = 40_000;
+// Large pack sessions are sent as plain JSON. Compressing them in the browser
+// added a decompression copy inside the Worker that pushed big pages over its
+// memory limit on the final packing round.
+const GZIP_POST_MIN_CHARS = 9_000_000;
 
 async function gzipRequestBody(text: string): Promise<Blob | null> {
   try {
