@@ -723,9 +723,8 @@ export function InteractView({
       });
   }, [scheduleLoadingUi]);
 
-  const openExternalTarget = useCallback((target: string, title?: string) => {
+  const openExternalTarget = useCallback((target: string, _title?: string) => {
     const sourceUrl = snapshotRef.current?.url || currentEntryRef.current?.url || '';
-    const label = title || hostOf(target);
     let opened = false;
     try {
       const win = window.open(target, '_blank');
@@ -741,11 +740,8 @@ export function InteractView({
       opened = false;
     }
     setLivePane({ url: target, sourceUrl, opened });
-    setActionNotice(
-      opened
-        ? `${label} does not allow embedding. Webmapper opened it as a top-level page in its own tab; use Back to return to this page.`
-        : `${label} does not allow embedding. Open it as a top-level page below, then use Back to return to this page.`,
-    );
+    // The live pane carries the message; no toast over its Back button on small screens.
+    setActionNotice('');
   }, []);
 
   const moveLivePaneBack = useCallback(() => {
@@ -1297,7 +1293,7 @@ export function InteractView({
             needsReload: true,
           },
         );
-        setActionNotice('This page tried to open a page that does not allow embedding. Webmapper stopped the frame.');
+        setActionNotice('');
         return;
       }
       if (data.type === 'popup-blocked') {
