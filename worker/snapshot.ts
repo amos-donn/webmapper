@@ -3331,6 +3331,7 @@ function wmCheckBlankPage(){
   if(siteErrorSent) return;
   try{
     if(document.readyState==='loading') return;
+    if(Object.keys(capturePending).length>0||Object.keys(liveWaiters).length>0){ wmBlankHits=0; return; }
     if(wmHasVisibleContent()){ wmBlankHits=0; return; }
     wmBlankHits++;
     if(wmBlankHits<2) return;
@@ -3344,8 +3345,8 @@ function wmCheckBlankPage(){
     try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:'This page did not start offline',message:msg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
   }catch(e){}
 }
-setTimeout(wmCheckBlankPage,9000);
-setTimeout(wmCheckBlankPage,13000);
+setTimeout(wmCheckBlankPage,11000);
+setTimeout(wmCheckBlankPage,16000);
 var wmLoaderHits=0;
 function wmHasStuckCanvasLoader(){
   try{
