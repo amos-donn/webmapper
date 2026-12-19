@@ -1574,6 +1574,18 @@ var missingCount=0;
 var blocked=[];
 var blockedSent=0;
 var scrollOnly=window.__wmStartScrollOnly===true;
+var wmNavBlocked=0;
+try{
+  if(window.navigation&&window.navigation.addEventListener){
+    window.navigation.addEventListener('navigate',function(e){
+      try{
+        if(e.hashChange) return;
+        wmNavBlocked+=1;
+        if(e.cancelable) e.preventDefault();
+      }catch(err){}
+    });
+  }
+}catch(e){}
 var wmScrollStyle=null;
 var pathIndex={};
 var wmAbsCache={},wmAbsCacheCount=0;
