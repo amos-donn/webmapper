@@ -24,6 +24,7 @@ const ERROR_HEADINGS: Record<SnapshotErrorCode, string> = {
   robots: 'This page is off limits to automated readers',
   redirects: 'This address redirects too many times',
   blocked: 'This site blocked the reader',
+  site_error: 'This site returned an error page',
   not_found: 'This page was not found',
   http_error: 'Webmapper could not read this page',
   not_html: 'This address is not a web page',
@@ -38,6 +39,8 @@ const ERROR_HEADINGS: Record<SnapshotErrorCode, string> = {
 const ERROR_FALLBACKS: Partial<Record<SnapshotErrorCode, string>> = {
   blocked:
     "This site refused Webmapper's reader or showed a browser check. Webmapper does not try to get around bot checks. Open the live page in your browser instead.",
+  site_error:
+    "This site returned its own error or maintenance page instead of the page. Webmapper stopped instead of showing it. Try again later or open the live page.",
   robots:
     "This site's robots.txt file asks automated tools not to read this page. Webmapper respects that rule and did not fetch the page. You can open the live page in your browser.",
   unpackable:

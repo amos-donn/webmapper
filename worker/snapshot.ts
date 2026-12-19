@@ -4698,6 +4698,13 @@ export async function startSnapshotPack(
       ),
     };
   }
+  const sourceError = detectSourceErrorPage(page.sourceHtml);
+  if (sourceError) {
+    return {
+      status: 'done',
+      response: failure('site_error', sourceError.message, requestedUrl, page.url),
+    };
+  }
   const session: SnapshotTextSession = {
     sourceHtml: page.sourceHtml,
     finalUrl: page.url,
@@ -4709,6 +4716,103 @@ export async function startSnapshotPack(
     resources: [],
   };
   return runSnapshotPack(session, INITIAL_RUN_FETCH_LIMIT, onProgress);
+}
+
+function decodeSourceEntities(value: string): string {
+  return value
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, code) => {
+      const n = Number(code);
+      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : ' ';
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sourceVisibleText(html: string): string {
+  const body = html.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1>/gi, ' ');
+  return decodeSourceEntities(body.replace(/<[^>]+>/g, ' '));
+}
+
+interface SourceErrorPage {
+  reason: string;
+  message: string;
+}
+
+const ERROR_WORDING = /(?:something went wrong|went wrong|temporary trouble|having (?:some )?trouble|technical (?:trouble|difficulties|problems?)|maintenance|under maintenance|down for maintenance|scheduled maintenance|rate[- ]?limit(?:ed|ing)?|too many requests|service unavailable|temporarily unavailable|currently unavailable|not available right now|page not found|group not found|not found|could ?n[o']?t be found|could not find|can't find|does not exist|doesn't exist|no longer exists|access denied|permission denied|forbidden|bad gateway|gateway time-?out|server error|internal error|failed to load|unable to load|try again(?: later)?|retry later|retry|oops|be right back|temporarily down|is down|offline|unexpected error|error)/i;
+
+/**
+ * Detect a short page that is really the source site's own error, maintenance
+ * or rate-limit page, even when it was served with HTTP 200. The check uses
+ * the whole page: visible text must be short, and the title or main heading
+ * must carry error wording that the body supports. Normal pages that mention
+ * an error word in one place do not match.
+ */
+export function detectSourceErrorPage(html: string): SourceErrorPage | null {
+  if (!html || html.length > 1_500_000) return null;
+  const titleMatch = html.match(/<title[^>]*>([\s\S]{0,220}?)<\/title>/i);
+  const title = titleMatch ? decodeSourceEntities(titleMatch[1].replace(/<[^>]+>/g, ' ')) : '';
+  const headings = Array.from(html.matchAll(/<h1[^>]*>([\s\S]{0,260}?)<\/h1>/gi))
+    .slice(0, 2)
+    .map((m) => decodeSourceEntities(m[1].replace(/<[^>]+>/g, ' ')))
+    .filter(Boolean);
+  const metaDescMatch = html.match(/<meta[^>]+(?:name|property)=["'](?:description|og:description)["'][^>]*content=["']([^"']{0,260})["']/i);
+  const meta = metaDescMatch ? decodeSourceEntities(metaDescMatch[1]) : '';
+  const text = sourceVisibleText(html);
+  if (text.length < 2 || text.length > 3000) return null;
+  const heading = headings[0] || '';
+  const scope = `${title} ${heading} ${meta}`.trim();
+  if (!scope) return null;
+
+  const statusMatch = scope.match(/\b(?:4\d\d|5\d\d)\b/);
+  if (!statusMatch && !ERROR_WORDING.test(scope)) return null;
+
+  const bodyMatches = new Set(
+    (text.match(new RegExp(ERROR_WORDING.source, 'gi')) ?? []).map((m) => m.toLowerCase()),
+  );
+  if (bodyMatches.size === 0 && !statusMatch) return null;
+  const titleIsError = statusMatch ? true : ERROR_WORDING.test(title);
+  const headingIsError = statusMatch ? true : ERROR_WORDING.test(heading || title);
+  if (!titleIsError && !headingIsError) return null;
+
+  const hay = `${title} ${heading} ${meta} ${text.slice(0, 700)}`.toLowerCase();
+  const kind = /rate[- ]?limit|too many requests|\b429\b/.test(hay)
+    ? 'rate'
+    : /maintenance|be right back|scheduled|temporarily down|is down|downtime/.test(hay)
+      ? 'maintenance'
+      : /not found|does not exist|doesn't exist|no longer exists|could ?n[o']?t be found|could not find|can't find|\b404\b|\b410\b/.test(hay)
+        ? 'not_found'
+        : /unavailable|bad gateway|gateway time-?out|service unavailable|\b50[0234]\b/.test(hay)
+          ? 'unavailable'
+          : 'error';
+  const reason = (heading || title || text).replace(/\s+/g, ' ').slice(0, 120).replace(/[.\s]+$/, '');
+  if (kind === 'rate') {
+    return {
+      reason,
+      message: `This site refused the request because it is limiting automated readers: "${reason}". Webmapper stopped instead of showing the site's own error page. Try again later or open the live page.`,
+    };
+  }
+  if (kind === 'maintenance') {
+    return {
+      reason,
+      message: `This site is down for maintenance: "${reason}". Webmapper stopped instead of showing the site's own error page. Try again later or open the live page.`,
+    };
+  }
+  if (kind === 'not_found') {
+    return {
+      reason,
+      message: `This site could not find this page: "${reason}". Webmapper stopped instead of showing the site's own error page. Open the live page in your browser instead.`,
+    };
+  }
+  return {
+    reason,
+    message: `This site failed to load the page: "${reason}". Webmapper stopped instead of showing the site's own error page. Try again later or open the live page.`,
+  };
 }
 
 function looksLikeBotChallengeHtml(html: string): boolean {
@@ -4761,6 +4865,13 @@ export async function startSnapshotFromHtml(
         requestedUrl,
         pageUrl,
       ),
+    };
+  }
+  const sourceError = detectSourceErrorPage(rawHtml);
+  if (sourceError) {
+    return {
+      status: 'done',
+      response: failure('site_error', sourceError.message, requestedUrl, pageUrl),
     };
   }
   const session: SnapshotTextSession = {

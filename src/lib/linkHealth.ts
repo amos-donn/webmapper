@@ -25,6 +25,7 @@ export interface LinkHealthSummary {
 
 const BROKEN_CODES = new Set<ApiErrorCode>([
   'not_found',
+  'site_error',
   'invalid_url',
   'not_html',
   'parse',

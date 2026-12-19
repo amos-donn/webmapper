@@ -317,6 +317,8 @@ function errorHeading(code: SnapshotErrorCode): string {
   switch (code) {
     case 'blocked':
       return 'This site blocked the reader';
+    case 'site_error':
+      return 'This site returned an error page';
     case 'robots':
       return 'This page is off limits to automated readers';
     case 'timeout':

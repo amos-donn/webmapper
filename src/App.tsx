@@ -237,6 +237,8 @@ function failureReason(code: string, message?: string): string {
       return 'Too many redirects';
     case 'blocked':
       return 'Blocked by the site';
+    case 'site_error':
+      return 'Site returned an error page';
     case 'not_found':
       return 'Page not found';
     case 'too_large':

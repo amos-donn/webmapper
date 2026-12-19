@@ -224,6 +224,11 @@ const ERROR_META: Record<ApiErrorCode, { title: string; icon: IconName; foot: st
     icon: 'ban',
     foot: 'No workaround was attempted. Try a different link or site.',
   },
+  site_error: {
+    title: 'Site returned an error page',
+    icon: 'alert',
+    foot: 'Webmapper stopped instead of showing the site error page.',
+  },
   not_found: {
     title: 'Page not found',
     icon: 'file',
