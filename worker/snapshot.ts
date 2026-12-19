@@ -2090,6 +2090,21 @@ try{
   };
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',wmScanMetaRefresh); else wmScanMetaRefresh();
   setTimeout(wmScanMetaRefresh,300);
+  document.addEventListener('click',function(ev){
+    var t=ev.target&&ev.target.closest?ev.target.closest('button,a,[role="button"]'):null;
+    if(!t) return;
+    var label=((t.innerText||'')+' '+(t.getAttribute&&t.getAttribute('aria-label')||'')).replace(/\s+/g,' ').trim().toLowerCase();
+    if(!/(sign in|log in|login|continue with|github|google|apple)/.test(label)) return;
+    setTimeout(function(){
+      try{
+        var bodyTxt=(document.body&&document.body.innerText||'').toLowerCase();
+        var hasWidget=!!document.querySelector('[class*="turnstile"],[id*="turnstile"],[name*="cf-turnstile"],iframe[src*="challenges.cloudflare.com"],iframe[src*="turnstile"]');
+        if(!hasWidget && /(human verification|verification failed|cloudflare)/.test(bodyTxt) && /(could not load|couldn\'t load|failed|blocking|blocked)/.test(bodyTxt)){
+          parent.postMessage({source:'webmapper-snapshot-frame',type:'popup-blocked',url:String(t.getAttribute&&t.getAttribute('href')||''),reason:'verification'},'*');
+        }
+      }catch(e){}
+    },700);
+  },true);
 }catch(e){}
 try{
   if(navigator.serviceWorker&&navigator.serviceWorker.register){navigator.serviceWorker.register=function(){return Promise.reject(new Error('Offline snapshot'));};}
@@ -3142,8 +3157,7 @@ function wmCheckStuckBoot(){
   try{
     if(document.readyState==='loading') return;
     var text=(document.body&&document.body.innerText||'').replace(/\s+/g,' ').trim();
-    if(!text||text.length>140||!/\b(loading|descending|starting|initializing|preparing|please wait)\b/i.test(text)){ wmBootHits=0; return; }
-    if(document.querySelector('button,input,a[href],select,textarea')){ wmBootHits=0; return; }
+    if(!text||text.length>140||!/(loading|descending|starting|initializing|preparing|please wait)/i.test(text)){ wmBootHits=0; return; }
     wmBootHits++;
     if(wmBootHits<2) return;
     siteErrorSent=true;

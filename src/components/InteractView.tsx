@@ -1198,7 +1198,12 @@ export function InteractView({
         return;
       }
       if (data.type === 'popup-blocked') {
-        setActionNotice('Webmapper could not handle this popup or redirect. Use Links or open the live page to continue.');
+        const reason = typeof data.reason === 'string' ? data.reason : '';
+        setActionNotice(
+          reason === 'verification'
+            ? 'This sign-in needs a human verification check, so Webmapper cannot continue offline. Open the live page to sign in.'
+            : 'Webmapper could not handle this popup or redirect. Use Links or open the live page to continue.',
+        );
         return;
       }
       if (data.type === 'links') {
