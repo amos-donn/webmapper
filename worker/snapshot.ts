@@ -985,12 +985,12 @@ function collectWorkerRefs(
     else out.set(resolved, { url: resolved, module });
   };
   const newUrlRe =
-    /new\s+Worker\s*\(\s*new\s+URL\s*\(\s*(["'])([^"'\n]{1,300})\1\s*,\s*import\.meta\.url(?:\s*\.\s*href)?\s*\)([\s\S]{0,160})/g;
+    /new\s+Worker\s*\(\s*new\s+URL\s*\(\s*(["'`])([^"'`\n]{1,300})\1\s*,\s*import\.meta\.url(?:\s*\.\s*href)?\s*\)([\s\S]{0,160})/g;
   let match: RegExpExecArray | null;
   while ((match = newUrlRe.exec(code)) !== null) {
     add(match[2], sourceBase, match[3] || '');
   }
-  const plainRe = /new\s+Worker\s*\(\s*(["'])([^"'\n]{1,300})\1([\s\S]{0,160})/g;
+  const plainRe = /new\s+Worker\s*\(\s*(["'`])([^"'`\n]{1,300})\1([\s\S]{0,160})/g;
   while ((match = plainRe.exec(code)) !== null) {
     const raw = match[2];
     const base = raw.startsWith('./') || raw.startsWith('../') ? sourceBase : ctx.baseUrl;
