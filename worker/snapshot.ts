@@ -2857,7 +2857,18 @@ if(typeof NativeWorker==='function'){
     if(!dataUrl){
       if(WM_ADVANCED){
         requestCapture(u,'worker','GET');
-        throw new Error('Offline snapshot: worker is still being captured');
+        var stub=function(){
+          var w=this;
+          w.onmessage=null;w.onerror=null;w.onmessageerror=null;
+          w._listeners={};
+          w.addEventListener=function(t,fn){if(fn)(w._listeners[t]=w._listeners[t]||[]).push(fn);};
+          w.removeEventListener=function(t,fn){if(w._listeners[t]) w._listeners[t]=w._listeners[t].filter(function(f){return f!==fn;});};
+          w.postMessage=function(){};
+          w.terminate=function(){};
+          w.dispatchEvent=function(){return true;};
+        };
+        stub.prototype=NativeWorker.prototype;
+        try{return new stub();}catch(e){throw new Error('Offline snapshot: worker not packed');}
       }
       throw new Error('Offline snapshot: worker not packed');
     }
