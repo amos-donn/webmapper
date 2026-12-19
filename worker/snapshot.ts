@@ -3223,6 +3223,29 @@ function checkSiteError(){
         return true;
       }
     }
+    // A source site can render its own error or maintenance page after its
+    // scripts start. Catch it only on short pages whose title or main heading
+    // has error wording that the visible body also supports.
+    var errRe=/(something went wrong|went wrong|temporary trouble|having (?:some )?trouble|technical (?:trouble|difficulties)|maintenance|rate[- ]?limit|too many requests|service unavailable|temporarily unavailable|currently unavailable|not available right now|page not found|group not found|not found|could ?n[o']?t be found|could not find|can't find|does not exist|doesn't exist|no longer exists|access denied|permission denied|forbidden|bad gateway|gateway time-?out|server error|internal error|failed to load|unable to load|try again(?: later)?|retry later|retry|oops|be right back|temporarily down|is down)/i;
+    var hEl=document.querySelector('h1')||document.querySelector('h2');
+    var hTxt=hEl&&hEl.innerText?hEl.innerText.replace(/\s+/g,' ').trim():'';
+    var metaEl=document.querySelector('meta[name="description"],meta[property="og:description"]');
+    var metaTxt=metaEl?(metaEl.getAttribute('content')||''):'';
+    var visible=txt.replace(/\s+/g,' ').trim();
+    var scopeTxt=(title+' '+hTxt+' '+metaTxt).trim();
+    var statusCode=/(^|[^0-9])(4[0-9][0-9]|5[0-9][0-9])([^0-9]|$)/.test(scopeTxt);
+    if(visible.length>1&&visible.length<=3000&&(statusCode||errRe.test(scopeTxt||title||hTxt))&&errRe.test(visible)&&(statusCode||errRe.test(title||hTxt))){
+      var lowHay=(title+' '+hTxt+' '+metaTxt+' '+visible.slice(0,700)).toLowerCase();
+      var reason=(hTxt||title||visible).replace(/\s+/g,' ').slice(0,120).replace(/[.\s]+$/,'');
+      var errMsg;
+      if(/rate[- ]?limit|too many requests|(^|[^0-9])429([^0-9]|$)/.test(lowHay)) errMsg='This site refused the request because it is limiting automated readers: "'+reason+'". Webmapper stopped instead of showing the site\'s own error page. Try again later or open the live page.';
+      else if(/maintenance|be right back|scheduled|temporarily down|is down|downtime/.test(lowHay)) errMsg='This site is down for maintenance: "'+reason+'". Webmapper stopped instead of showing the site\'s own error page. Try again later or open the live page.';
+      else if(/not found|does not exist|doesn\'t exist|no longer exists|could ?n[o']?t be found|could not find|can\'t find|(^|[^0-9])4(04|10)([^0-9]|$)/.test(lowHay)) errMsg='This site could not find this page: "'+reason+'". Webmapper stopped instead of showing the site\'s own error page. Open the live page in your browser instead.';
+      else errMsg='This site failed to load the page: "'+reason+'". Webmapper stopped instead of showing the site\'s own error page. Try again later or open the live page.';
+      siteErrorSent=true;
+      try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:'This site returned an error page',message:errMsg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
+      return true;
+    }
   }catch(e){}
   return false;
 }
