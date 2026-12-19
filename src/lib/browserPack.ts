@@ -139,6 +139,8 @@ export async function packHtmlInBrowser(
 ): Promise<SnapshotResponse> {
   installProxyFetch();
   activeCookies = cookies;
+  const packStartedAt = Date.now();
+  const packDeadline = packStartedAt + 30_000;
   try {
     let run: SnapshotPackRun = await startSnapshotFromHtml(
       html,
@@ -147,18 +149,21 @@ export async function packHtmlInBrowser(
       advanced,
       onProgress,
       480,
-      90_000,
+      Math.max(1, packDeadline - Date.now()),
     );
     let rounds = 0;
     while (run.status === 'pending' && rounds < 24) {
-      run = await continueSnapshotPack(run.session, onProgress);
+      const remaining = packDeadline - Date.now();
+      if (remaining <= 0) break;
+      run = await continueSnapshotPack(run.session, onProgress, remaining);
       rounds += 1;
     }
     if (run.status === 'pending') {
+      const elapsed = ((Date.now() - packStartedAt) / 1000).toFixed(1);
       return {
         ok: false,
-        code: 'network',
-        message: 'Webmapper could not finish packing this page. Try again or use the static reader.',
+        code: 'timeout',
+        message: `This page took too long to pack (${elapsed}s elapsed). Webmapper stopped instead of keeping your browser waiting. Try again or open the live page.`,
         url: requestedUrl,
       };
     }

@@ -47,7 +47,8 @@ const MAX_DYNAMIC_SCRIPT_CHUNKS = 36;
 const MAX_MODULE_PRELOADS = 8;
 const MAX_STYLESHEETS = 20;
 const MAX_RUNTIME_ENDPOINTS = 24;
-const FETCH_TIMEOUT_MS = 8_000;
+const FETCH_TIMEOUT_MS = 6_000;
+const PACK_ASSET_TIMEOUT_MS = 5_000;
 const PACK_DEADLINE_MS = 28_000;
 const MAX_IMPORT_DEPTH = 5;
 const ADVANCED_MAX_PACK_FETCHES = 480;
@@ -144,6 +145,8 @@ interface PackContext {
   fetchCount: number;
   runFetches: number;
   runFetchLimit: number;
+  stalledCount: number;
+  slowestStallMs: number;
   pending: Set<string>;
   deferred: { count: number };
   pendingTokens: { asset: number; script: number };
@@ -490,6 +493,10 @@ async function fetchResource(
 
     let response: Response | null = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      const remaining = ctx.deadline - Date.now();
+      if (remaining <= 0) return failResult('timeout');
+      const assetTimeout = Math.max(250, Math.min(PACK_ASSET_TIMEOUT_MS, remaining));
+      const itemStarted = Date.now();
       try {
         const fetchHeaders: Record<string, string> = {
           'User-Agent': USER_AGENT,
@@ -503,9 +510,13 @@ async function fetchResource(
           method: 'GET',
           redirect: 'follow',
           headers: fetchHeaders,
-          signal: AbortSignal.timeout(packFetchImpl ? 20_000 : FETCH_TIMEOUT_MS),
+          signal: AbortSignal.timeout(assetTimeout),
         });
-        if ((next.status === 502 || next.status === 503 || next.status === 504) && attempt === 0) {
+        if (
+          (next.status === 502 || next.status === 503 || next.status === 504) &&
+          attempt === 0 &&
+          ctx.deadline - Date.now() > 1000
+        ) {
           try {
             await next.body?.cancel();
           } catch {
@@ -517,7 +528,13 @@ async function fetchResource(
         response = next;
         break;
       } catch (error) {
-        if (attempt === 0) {
+        const name = error instanceof Error ? error.name : '';
+        if (name === 'TimeoutError' || name === 'AbortError') {
+          ctx.stalledCount += 1;
+          ctx.slowestStallMs = Math.max(ctx.slowestStallMs, Date.now() - itemStarted);
+          return failResult('timeout');
+        }
+        if (attempt === 0 && ctx.deadline - Date.now() > 1000) {
           await new Promise((resolve) => setTimeout(resolve, 150));
           continue;
         }
@@ -3306,8 +3323,8 @@ function wmCheckBlankPage(){
     try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:'This page did not start offline',message:msg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
   }catch(e){}
 }
-setTimeout(wmCheckBlankPage,5000);
-setTimeout(wmCheckBlankPage,9000);
+setTimeout(wmCheckBlankPage,4000);
+setTimeout(wmCheckBlankPage,6500);
 var wmLoaderHits=0;
 function wmHasStuckCanvasLoader(){
   try{
@@ -4929,8 +4946,19 @@ export async function startSnapshotFromHtml(
 export async function continueSnapshotPack(
   session: SnapshotTextSession,
   onProgress?: (progress: PackProgress) => void,
+  deadlineMs = PACK_DEADLINE_MS,
 ): Promise<SnapshotPackRun> {
-  return runSnapshotPack(session, CONTINUE_RUN_FETCH_LIMIT, onProgress);
+  return runSnapshotPack(session, CONTINUE_RUN_FETCH_LIMIT, onProgress, deadlineMs);
+}
+
+function packTimeoutMessage(ctx: PackContext, elapsedMs: number): string {
+  const seconds = (elapsedMs / 1000).toFixed(1);
+  const parts = [`${ctx.fetchCount} downloads`];
+  if (ctx.stalledCount > 0) {
+    const slowest = (ctx.slowestStallMs / 1000).toFixed(1);
+    parts.push(`${ctx.stalledCount} stalled ${ctx.stalledCount === 1 ? 'asset' : 'assets'} (slowest ${slowest}s)`);
+  }
+  return `This page took too long to pack (${seconds}s elapsed, ${parts.join(', ')}). Webmapper stopped instead of keeping your browser waiting. Try again or open the live page.`;
 }
 
 async function runSnapshotPack(
@@ -4939,6 +4967,7 @@ async function runSnapshotPack(
   onProgress?: (progress: PackProgress) => void,
   deadlineMs = PACK_DEADLINE_MS,
 ): Promise<SnapshotPackRun> {
+  const startedAt = Date.now();
   const pageUrl = canonicalUrlKey(session.finalUrl);
   const progress: Record<'styles' | 'scripts' | 'data', ProgressCounter> = {
     styles: { planned: new Set<string>(), done: new Set<string>() },
@@ -4958,6 +4987,8 @@ async function runSnapshotPack(
     fetchCount: 0,
     runFetches: 0,
     runFetchLimit,
+    stalledCount: 0,
+    slowestStallMs: 0,
     pending: new Set(),
     deferred: { count: 0 },
     pendingTokens: { asset: 0, script: 0 },
@@ -4995,6 +5026,12 @@ async function runSnapshotPack(
   };
   for (const stage of PROGRESS_STAGES) reportStageProgress(ctx, stage);
 
+  if (Date.now() >= ctx.deadline) {
+    return {
+      status: 'done',
+      response: failure('timeout', packTimeoutMessage(ctx, Date.now() - startedAt), session.requestedUrl, pageUrl),
+    };
+  }
   let packed: { html: string; title: string };
   try {
     packed = await packHtml(session.sourceHtml, pageUrl, ctx);
@@ -5056,7 +5093,19 @@ async function runSnapshotPack(
     resources: nextResources,
   };
   if (ctx.pending.size > 0) {
+    if (Date.now() >= ctx.deadline) {
+      return {
+        status: 'done',
+        response: failure('timeout', packTimeoutMessage(ctx, Date.now() - startedAt), session.requestedUrl, pageUrl),
+      };
+    }
     return { status: 'pending', session: nextSession, pendingCount: ctx.pending.size, progress: finalProgress };
+  }
+  if (Date.now() >= ctx.deadline && ctx.stalledCount > 0) {
+    return {
+      status: 'done',
+      response: failure('timeout', packTimeoutMessage(ctx, Date.now() - startedAt), session.requestedUrl, pageUrl),
+    };
   }
 
   if (!packed.html || packed.html.length > MAX_SNAPSHOT_CHARS) {
