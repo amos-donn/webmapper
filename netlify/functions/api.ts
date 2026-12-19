@@ -18,9 +18,9 @@ function corsHeaders(request: Request): Record<string, string> {
     'Access-Control-Allow-Origin': origin || '*',
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding, X-WM-Cookies',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding, X-WM-Cookies, Range, If-Range',
     'Access-Control-Expose-Headers':
-      'X-WM-Gzip, Content-Encoding, X-WM-Final-Url, X-WM-Title, X-WM-Host, X-WM-Upstream-Status',
+      'X-WM-Gzip, Content-Encoding, X-WM-Final-Url, X-WM-Title, X-WM-Host, X-WM-Upstream-Status, Content-Range, Accept-Ranges, Content-Length',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };

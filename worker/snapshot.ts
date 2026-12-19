@@ -737,13 +737,18 @@ async function collectCss(
 }
 
 function finalizeCss(css: string, assets: Map<string, string>): string {
-  return css.replace(CSS_URL_RE, (full, dq: string, sq: string, bare: string) => {
+  const out = css.replace(CSS_URL_RE, (full, dq: string, sq: string, bare: string) => {
     const raw = dq ?? sq ?? bare ?? '';
     if (!raw) return full;
     if (/^(?:data:|blob:|#|about:|javascript:)/i.test(raw)) return full;
     const mapped = assets.get(raw);
     return mapped ? `url("${mapped}")` : 'url("data:,")';
   });
+  // An empty font face makes Chromium's text shaper fail when the page tries
+  // to render text with it. Drop only faces that have no real font data.
+  return out.replace(/@font-face\s*\{[^{}]*\}/gi, (rule) =>
+    /url\(\s*["']?data:,\s*["']?\s*\)/i.test(rule) ? '' : rule,
+  );
 }
 
 function looksLikeTrackerScript(code: string): boolean {
@@ -1508,6 +1513,36 @@ var WM_SCRIPTS=${scriptsJson};
 var WM_WORKERS=${workersJson};
 var WM_PENDING=(window.__wmPending&&typeof window.__wmPending==='object')?window.__wmPending:{};
 var WM_PENDING_CSS={};
+function wmStripEmptyFontFaces(){
+  try{
+    var sheets=document.styleSheets;
+    if(!sheets) return;
+    for(var si=0;si<sheets.length;si++){
+      var rules; try{rules=sheets[si].cssRules;}catch(e){continue;}
+      if(!rules) continue;
+      for(var ri=rules.length-1;ri>=0;ri--){
+        try{
+          var rule=rules[ri];
+          var isFace=rule.type===5 || (window.CSSFontFaceRule && rule instanceof CSSFontFaceRule) || (rule.constructor&&rule.constructor.name==='CSSFontFaceRule');
+          if(!isFace) continue;
+          var src=(rule.style&&rule.style.getPropertyValue('src'))||'';
+          if(/url\(\s*["']?data:,\s*["']?\s*\)/i.test(src)) sheets[si].deleteRule(ri);
+        }catch(e){}
+      }
+    }
+  }catch(e){}
+}
+wmStripEmptyFontFaces();
+try{
+  new MutationObserver(function(){ wmStripEmptyFontFaces(); }).observe(document.documentElement,{childList:true,subtree:true});
+}catch(e){}
+try{
+  document.addEventListener('DOMContentLoaded',wmStripEmptyFontFaces);
+  window.addEventListener('load',wmStripEmptyFontFaces);
+  setTimeout(wmStripEmptyFontFaces,50);
+  setTimeout(wmStripEmptyFontFaces,500);
+  setTimeout(wmStripEmptyFontFaces,2000);
+}catch(e){}
 try{setInterval(function(){try{parent.postMessage({source:'webmapper-snapshot-frame',type:'heartbeat'},'*');}catch(e){}},1000);}catch(e){}
 try{
   var wmDocOpen=document.open.bind(document),wmDocWrite=document.write.bind(document),wmDocWriteln=document.writeln.bind(document);
@@ -1583,9 +1618,19 @@ function absoluteUrl(raw){
     str=String(raw);
     if(str.indexOf('data:,wm-pending-')===0) str=str.slice(6);
     if(Object.prototype.hasOwnProperty.call(wmAbsCache,str)) return wmAbsCache[str];
-    var resolved=new URL(str, PAGE_URL).href.split('#')[0];
-    if(wmAbsCacheCount<600){ wmAbsCache[str]=resolved; wmAbsCacheCount+=1; }
-    return resolved;
+    var resolved=new URL(str, PAGE_URL);
+    // Scripts that build API URLs from location.origin see the frame-shell
+    // address instead of the source site. Map those requests back to the
+    // original page origin so live API calls reach the right host.
+    try{
+      var pageOrigin=new URL(PAGE_URL).origin;
+      if(/^https?:$/i.test(resolved.protocol) && location && location.origin && location.origin!==pageOrigin && resolved.origin===location.origin){
+        resolved=new URL(resolved.pathname+resolved.search+resolved.hash,PAGE_URL);
+      }
+    }catch(e){}
+    var resolvedHref=resolved.href.split('#')[0];
+    if(wmAbsCacheCount<600){ wmAbsCache[str]=resolvedHref; wmAbsCacheCount+=1; }
+    return resolvedHref;
   }catch(e){return '';}
 }
 function addPathIndex(target, url){
@@ -1708,7 +1753,11 @@ function liveBodyInfo(body){
 function liveToEntry(result){
   var bytes=liveBase64ToBytes(result.bodyBase64||'');
   var text=''; try{ text=new TextDecoder().decode(bytes); }catch(e){}
-  return {status:result.status||200,statusText:result.statusText||'',mime:result.mime||'application/octet-stream',bytes:bytes,text:text,url:result.url||''};
+  var hdrs={};
+  if(result.contentRange) hdrs['content-range']=String(result.contentRange);
+  if(result.acceptRanges) hdrs['accept-ranges']=String(result.acceptRanges);
+  if(result.contentLength) hdrs['content-length']=String(result.contentLength);
+  return {status:result.status||200,statusText:result.statusText||'',mime:result.mime||'application/octet-stream',bytes:bytes,text:text,url:result.url||'',headers:hdrs};
 }
 var liveSeq=0;
 var liveWaiters={};
@@ -1741,7 +1790,7 @@ function requestLive(raw, method, headers, body){
       liveWaiters[id]=function(result){
         if(done) return;
         if(result&&result.ok){
-          finish({ok:true,status:Number(result.status)||200,statusText:String(result.statusText||''),mime:String(result.mime||'application/octet-stream'),url:String(result.url||u),bodyBase64:String(result.bodyBase64||''),redirected:result.redirected===true,finalMethod:String(result.finalMethod||'')});
+          finish({ok:true,status:Number(result.status)||200,statusText:String(result.statusText||''),mime:String(result.mime||'application/octet-stream'),url:String(result.url||u),bodyBase64:String(result.bodyBase64||''),redirected:result.redirected===true,finalMethod:String(result.finalMethod||''),contentRange:result.contentRange?String(result.contentRange):'',acceptRanges:result.acceptRanges?String(result.acceptRanges):'',contentLength:result.contentLength?String(result.contentLength):''});
         } else {
           finish(null);
         }
@@ -1808,6 +1857,7 @@ function entryData(entry){
 function entryToResponse(entry){
   var d=entryData(entry);
   var headers={'Content-Type':d.mime};
+  if(entry.headers){for(var hk in entry.headers){if(Object.prototype.hasOwnProperty.call(entry.headers,hk)&&entry.headers[hk]) headers[hk]=entry.headers[hk];}}
   var status=entry.status||200;
   var statusText=entry.statusText||'';
   if(status===204||status===205||status===304) return new Response(null,{status:status,statusText:statusText,headers:headers});
@@ -1923,8 +1973,17 @@ FakeXHR.prototype.open=function(method,url){
   if(typeof this.onreadystatechange==='function'){try{this.onreadystatechange();}catch(e){}}
 };
 FakeXHR.prototype.setRequestHeader=function(k,v){this._headers[String(k).toLowerCase()]=String(v);};
-FakeXHR.prototype.getAllResponseHeaders=function(){return 'content-type: '+(this._mime||'application/octet-stream')+'\\r\\n';};
-FakeXHR.prototype.getResponseHeader=function(k){return String(k).toLowerCase()==='content-type'?(this._mime||'application/octet-stream'):null;};
+FakeXHR.prototype.getAllResponseHeaders=function(){
+  var out='content-type: '+(this._mime||'application/octet-stream')+'\\r\\n';
+  if(this._headersOut){for(var k in this._headersOut){if(Object.prototype.hasOwnProperty.call(this._headersOut,k)&&this._headersOut[k]) out+=k+': '+this._headersOut[k]+'\\r\\n';}}
+  return out;
+};
+FakeXHR.prototype.getResponseHeader=function(k){
+  var key=String(k).toLowerCase();
+  if(key==='content-type') return this._mime||'application/octet-stream';
+  if(this._headersOut&&Object.prototype.hasOwnProperty.call(this._headersOut,key)) return this._headersOut[key];
+  return null;
+};
 FakeXHR.prototype.overrideMimeType=function(){};
 FakeXHR.prototype.abort=function(){};
 FakeXHR.prototype.addEventListener=function(type,fn){if(!fn)return;(this._listeners[type]=this._listeners[type]||[]).push(fn);};
@@ -1946,7 +2005,7 @@ FakeXHR.prototype._deliver=function(entry){
     var mime=d.mime;
     var bytes=d.bytes;
     var text=d.text;
-    self._mime=mime;self.status=entry.status||200;self.statusText=entry.statusText||'OK';self.responseURL=entry.url||self._url;
+    self._mime=mime;self.status=entry.status||200;self.statusText=entry.statusText||'OK';self.responseURL=entry.url||self._url;self._headersOut=entry.headers||{};
     self.readyState=2;self._fire('readystatechange');
     self.readyState=3;self.responseText=text;self.response=text;self._fire('progress');
     var type=self.responseType;
@@ -2680,6 +2739,27 @@ try{
   }
 }catch(e){}
 hookAssetProp(window.HTMLScriptElement&&HTMLScriptElement.prototype,'src',scriptUrl);
+try{
+  var wmScriptSrcDesc=window.HTMLScriptElement&&Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype,'src');
+  if(wmScriptSrcDesc&&wmScriptSrcDesc.set&&wmScriptSrcDesc.get){
+    Object.defineProperty(HTMLScriptElement.prototype,'src',{configurable:true,enumerable:wmScriptSrcDesc.enumerable,get:function(){
+      try{var orig=this.getAttribute&&this.getAttribute('data-wm-orig-src'); if(orig) return orig;}catch(e){}
+      return wmScriptSrcDesc.get.call(this);
+    },set:function(value){return wmScriptSrcDesc.set.call(this,scriptUrl(value,this));}});
+  }
+}catch(e){}
+try{
+  var wmOrigGetAttribute=Element.prototype.getAttribute;
+  Element.prototype.getAttribute=function(name){
+    try{
+      if(this&&this.tagName==='SCRIPT'&&String(name||'').toLowerCase()==='src'){
+        var orig=wmOrigGetAttribute.call(this,'data-wm-orig-src');
+        if(orig) return orig;
+      }
+    }catch(e){}
+    return wmOrigGetAttribute.call(this,name);
+  };
+}catch(e){}
 hookAssetProp(window.HTMLLinkElement&&HTMLLinkElement.prototype,'href',assetUrl);
 try{
   if(window.HTMLIFrameElement){
@@ -3156,7 +3236,22 @@ function wmRelayChildMessage(win,d){
   try{
     var t=d.type;
     if(t==='missing-asset'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'missing-asset',url:d.url,kind:d.kind}); return; }
-    if(t==='site-error'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'site-error',code:d.code,heading:d.heading,message:d.message,url:d.url}); return; }
+    if(t==='site-error'){
+      try{
+        var childVisible=false;
+        var childFrames=document.querySelectorAll('iframe');
+        for(var fi=0;fi<childFrames.length;fi++){
+          if(childFrames[fi].contentWindow===win){
+            var fr=childFrames[fi].getBoundingClientRect();
+            var fcs=getComputedStyle(childFrames[fi]);
+            if(fr.width>40&&fr.height>40&&fcs.display!=='none'&&fcs.visibility!=='hidden'&&parseFloat(fcs.opacity||'1')>0.05){ childVisible=true; }
+            break;
+          }
+        }
+        if(!childVisible) return;
+      }catch(e){}
+      wmPostToHost({source:'webmapper-snapshot-frame',type:'site-error',code:d.code,heading:d.heading,message:d.message,url:d.url}); return;
+    }
     if(t==='navigate'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'navigate',url:d.url,title:d.title,popup:d.popup===true,redirect:d.redirect===true}); return; }
     if(t==='popup-blocked'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'popup-blocked',url:d.url,reason:d.reason}); return; }
     if(t==='frame-leave'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'frame-leave',url:d.url}); return; }
@@ -4054,6 +4149,10 @@ async function packHtml(
           inlineCode = inlineCode.replace(/document\s*(?:\?\.|\.)\s*currentScript\b/g, fakeCurrent);
         }
         const wasDeferred = script.hasAttribute('defer') || script.hasAttribute('async');
+        // Some loaders (YouTube's base-js module manager) read script.src
+        // after load to find their own base URL. Keep the original address in
+        // a data attribute and let the runtime src getter expose it.
+        script.setAttribute('data-wm-orig-src', url);
         script.removeAttribute('src');
         script.removeAttribute('integrity');
         script.removeAttribute('crossorigin');
@@ -4062,7 +4161,7 @@ async function packHtml(
         script.removeAttribute('charset');
         script.removeAttribute('fetchpriority');
         script.set_content(escapeScriptText(inlineCode));
-        if (wasDeferred) {
+        if (wasDeferred && !script.hasAttribute('id')) {
           script.remove();
           deferredScripts.push(script);
         }
@@ -5215,6 +5314,9 @@ export interface LiveApiProxyResult {
   url?: string;
   bodyBase64?: string;
   setCookies?: string[];
+  contentRange?: string;
+  acceptRanges?: string;
+  contentLength?: string;
   redirected?: boolean;
   finalMethod?: string;
   error?: string;
@@ -5232,10 +5334,12 @@ const LIVE_API_HEADERS = new Set([
   'cookie',
   'authorization',
   'x-csrf-token',
+  'range',
+  'if-range',
 ]);
 const LIVE_API_MAX_BODY_BYTES = 1_000_000;
-const LIVE_API_MAX_RESPONSE_BYTES = 6_000_000;
-const LIVE_API_TIMEOUT_MS = 12_000;
+const LIVE_API_MAX_RESPONSE_BYTES = 12_000_000;
+const LIVE_API_TIMEOUT_MS = 20_000;
 
 function liveSetCookies(response: Response): string[] {
   try {
@@ -5297,6 +5401,18 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
       if (typeof rawValue !== 'string' || rawValue.length > 1024) continue;
       if (rawValue.indexOf('\n') >= 0 || rawValue.indexOf('\r') >= 0) continue;
       headers[key] = rawValue;
+    }
+  }
+  // Cap a large or open-ended Range so the response stays below the API
+  // response limit. Upstream returns a valid partial 206 for the capped span.
+  if (headers.range) {
+    const match = /^bytes=(\d+)-(\d*)$/i.exec(headers.range.trim());
+    if (match) {
+      const start = Number(match[1]);
+      const end = match[2] === '' ? start + LIVE_API_MAX_RESPONSE_BYTES - 1 : Number(match[2]);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || end - start + 1 > LIVE_API_MAX_RESPONSE_BYTES) {
+        headers.range = `bytes=${start}-${start + LIVE_API_MAX_RESPONSE_BYTES - 1}`;
+      }
     }
   }
 
@@ -5368,6 +5484,9 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
       return { ok: false, error: 'read-error' };
     }
   }
+  const contentRange = finalResponse.headers.get('content-range') || undefined;
+  const acceptRanges = finalResponse.headers.get('accept-ranges') || undefined;
+  const contentLength = finalResponse.headers.get('content-length') || undefined;
   return {
     ok: true,
     status,
@@ -5377,6 +5496,9 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
     bodyBase64: toBase64(bytes),
     redirected,
     finalMethod: currentMethod,
+    ...(contentRange ? { contentRange: contentRange.slice(0, 120) } : {}),
+    ...(acceptRanges ? { acceptRanges: acceptRanges.slice(0, 80) } : {}),
+    ...(contentLength ? { contentLength: contentLength.slice(0, 40) } : {}),
     ...(setCookies.length > 0 ? { setCookies: setCookies.slice(0, 20) } : {}),
   };
 }
@@ -5431,8 +5553,12 @@ export async function fetchPendingAssets(
     const resolved = resolveHttp(rawUrl, pageUrl);
     if (!resolved) return { url: rawUrl, error: 'invalid' };
     if (isTrackerUrl(resolved)) return { url: rawUrl, error: 'tracker' };
-    const mediaLimit =
-      MEDIA_EXT_RE.test(resolved) || /^media$/i.test(item.kind ?? '') ? 12_000_000 : MAX_PENDING_ASSET_BYTES;
+    const isLargeAsset =
+      MEDIA_EXT_RE.test(resolved) ||
+      /\.m?js(?:[?#]|$)/i.test(resolved) ||
+      /\.wasm(?:[?#]|$)/i.test(resolved) ||
+      /^(?:media|js|worker|script)$/i.test(item.kind ?? '');
+    const mediaLimit = isLargeAsset ? 12_000_000 : MAX_PENDING_ASSET_BYTES;
     const cachedAsset = pendingAssetCache.get(resolved);
     if (cachedAsset && cachedAsset.expires > Date.now()) {
       return { url: rawUrl, dataUrl: cachedAsset.dataUrl };
@@ -5455,7 +5581,7 @@ export async function fetchPendingAssets(
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const remaining = batchDeadline - Date.now();
       if (remaining <= 0) return { url: rawUrl, error: 'timeout' };
-      const itemTimeout = Math.max(250, Math.min(PACK_ASSET_TIMEOUT_MS, remaining));
+      const itemTimeout = Math.max(250, Math.min(isLargeAsset ? 20_000 : PACK_ASSET_TIMEOUT_MS, remaining));
       try {
         const headers: Record<string, string> = {
           'User-Agent': USER_AGENT,

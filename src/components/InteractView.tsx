@@ -4,6 +4,7 @@ import type { PackMode, PackProgress, PackStage, PageSnapshot, SnapshotErrorCode
 import { formatNumber, hostOf, normalizeInputUrl } from '../../shared/url';
 import { frameShellUrl, injectCapturedResources, requestFramePack, requestSnapshot } from '../lib/snapshot';
 import { workerFetch } from '../lib/worker';
+import { fetchLiveMedia, type LiveMediaPayload } from '../lib/liveMedia';
 import type { CapturedResources } from '../lib/snapshot';
 import { FullPageViewer } from './FullPageViewer';
 import { Icon, Spinner } from './Icons';
@@ -1080,41 +1081,44 @@ export function InteractView({
         } catch {
           // Keep the raw page URL as the isolation key.
         }
+        let host = '';
+        try {
+          host = new URL(rawUrl).hostname.toLowerCase();
+        } catch {
+          // Keep the empty host.
+        }
+        const isMediaRequest =
+          method === 'GET' && (typeof headers.range === 'string' || /(?:^|\.)googlevideo\.com$/.test(host));
         void (async () => {
           let payload: Record<string, unknown> = { ok: false };
           try {
             const controller = new AbortController();
-            const timer = window.setTimeout(() => controller.abort(), 18_000);
+            const timer = window.setTimeout(() => controller.abort(), 28_000);
             try {
               const jar = siteCookiesRef.current.get(originKey);
-              const requestHeaders: Record<string, string> = { ...headers };
-              if (jar && jar.size > 0 && !requestHeaders.cookie) {
-                requestHeaders.cookie = [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+              let result: LiveMediaPayload | null = null;
+              if (isMediaRequest) {
+                result = await fetchLiveMedia(pageUrl, rawUrl, headers, controller.signal);
+              } else {
+                const requestHeaders: Record<string, string> = { ...headers };
+                if (jar && jar.size > 0 && !requestHeaders.cookie) {
+                  requestHeaders.cookie = [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+                }
+                const response = await workerFetch('/api/live-api', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                  cache: 'no-store',
+                  body: JSON.stringify({
+                    pageUrl,
+                    url: rawUrl,
+                    method,
+                    headers: requestHeaders,
+                    ...(bodyBase64 ? { bodyBase64 } : {}),
+                  }),
+                  signal: controller.signal,
+                });
+                result = (await response.json()) as LiveMediaPayload;
               }
-              const response = await workerFetch('/api/live-api', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                cache: 'no-store',
-                body: JSON.stringify({
-                  pageUrl,
-                  url: rawUrl,
-                  method,
-                  headers: requestHeaders,
-                  ...(bodyBase64 ? { bodyBase64 } : {}),
-                }),
-                signal: controller.signal,
-              });
-              const result = (await response.json()) as {
-                ok?: boolean;
-                status?: number;
-                statusText?: string;
-                mime?: string;
-                url?: string;
-                bodyBase64?: string;
-                setCookies?: string[];
-                redirected?: boolean;
-                finalMethod?: string;
-              };
               if (result && Array.isArray(result.setCookies)) {
                 const nextJar = new Map(jar ?? []);
                 for (const rawCookie of result.setCookies) {
@@ -1139,6 +1143,9 @@ export function InteractView({
                   mime: typeof result.mime === 'string' ? result.mime : 'application/octet-stream',
                   url: typeof result.url === 'string' ? result.url : rawUrl,
                   bodyBase64: typeof result.bodyBase64 === 'string' ? result.bodyBase64 : '',
+                  ...(typeof result.contentRange === 'string' ? { contentRange: result.contentRange } : {}),
+                  ...(typeof result.acceptRanges === 'string' ? { acceptRanges: result.acceptRanges } : {}),
+                  ...(typeof result.contentLength === 'string' ? { contentLength: result.contentLength } : {}),
                   redirected: result.redirected === true,
                   finalMethod: typeof result.finalMethod === 'string' ? result.finalMethod : '',
                 };

@@ -368,7 +368,7 @@ async function collectFrameState(page) {
   return frameStates;
 }
 
-async function playMediaInFrames(page) {
+async function playMediaInFrames(page, outDir, slug) {
   // Try to start any video in snapshot frames and measure whether time moves.
   const before = await collectFrameState(page);
   let videoFrames = 0;
@@ -390,17 +390,25 @@ async function playMediaInFrames(page) {
     } catch {}
   }
   let after = before;
+  let after20 = before;
+  const screenshots = {};
   if (videoFrames > 0) {
     await page.waitForTimeout(5000);
     after = await collectFrameState(page);
+    const shot5 = path.join(outDir, `${slug}-play-5s.png`);
+    await page.screenshot({ path: shot5, fullPage: false }).catch(() => {});
+    screenshots.at5s = path.relative(ROOT, shot5);
+    await page.waitForTimeout(15000);
+    after20 = await collectFrameState(page);
+    const shot20 = path.join(outDir, `${slug}-play-20s.png`);
+    await page.screenshot({ path: shot20, fullPage: false }).catch(() => {});
+    screenshots.at20s = path.relative(ROOT, shot20);
   }
   const beforeVideos = before.flatMap((f) => f.videos);
   const afterVideos = after.flatMap((f) => f.videos);
-  return {
-    videoFrames,
-    before: beforeVideos,
-    after: afterVideos,
-    playback: afterVideos.map((v, i) => ({
+  const after20Videos = after20.flatMap((f) => f.videos);
+  const playbackOf = (videos) =>
+    videos.map((v, i) => ({
       beforeTime: beforeVideos[i]?.currentTime ?? null,
       afterTime: v.currentTime,
       advanced: (v.currentTime || 0) > (beforeVideos[i]?.currentTime ?? 0) + 0.05,
@@ -408,7 +416,16 @@ async function playMediaInFrames(page) {
       paused: v.paused,
       error: v.error,
       src: v.src,
-    })),
+    }));
+  return {
+    videoFrames,
+    before: beforeVideos,
+    after: afterVideos,
+    after20: after20Videos,
+    playback: playbackOf(afterVideos),
+    playback5s: playbackOf(afterVideos),
+    playback20s: playbackOf(after20Videos),
+    screenshots,
   };
 }
 
@@ -518,6 +535,8 @@ async function runTarget(browser, target, options, outDir) {
     runtimeRequestsToApi: 0,
     apiRequests: 0,
     apiRequestsByPath: {},
+    mediaApiCalls: 0,
+    mediaApi206: 0,
     apiBytes: 0,
     apiFails: [],
     jsErrors,
@@ -582,7 +601,7 @@ async function runTarget(browser, target, options, outDir) {
         await frameEl.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
       }
       await page.waitForTimeout(options.settleMs);
-      result.youtubePlayback = await playMediaInFrames(page);
+      result.youtubePlayback = await playMediaInFrames(page, outDir, targetSlug(target.name));
       result.status = 'player';
     } else if (status === 'error') {
       result.loadMs = packMs;
@@ -708,6 +727,8 @@ async function runTarget(browser, target, options, outDir) {
     result.runtimeRequestsToApi = apiRequests.filter((r) => r.path.startsWith('/api/')).length;
     // Live-runtime calls specifically: /api/live-api, /api/fetch-assets, /api/frame.
     result.liveApiCalls = apiRequests.filter((r) => r.path === '/api/live-api').length;
+    result.mediaApiCalls = apiRequests.filter((r) => r.path === '/api/media').length;
+    result.mediaApi206 = apiRequests.filter((r) => r.path === '/api/media' && r.status === 206).length;
     result.fetchAssetsCalls = apiRequests.filter((r) => r.path === '/api/fetch-assets').length;
     result.frameCalls = apiRequests.filter((r) => r.path === '/api/frame').length;
 
@@ -753,13 +774,14 @@ function printSummary(results, outDir) {
     if (r.error || r.errorHeading) console.log(`Error: ${r.errorHeading || ''} ${r.error || ''}`.trim().slice(0, 500));
     console.log(`Page requests tried: ${r.requestsTried ?? r.runtimeAttempts} (runtime=${r.runtimeAttempts} ${JSON.stringify(r.runtimeAttemptsByKind)} capture=${r.captureRequestsAttempted} missingAssets=${r.missingAssetsAttempted})`);
     console.log(`  live-request msgs=${r.liveRequestsAttempted} capture-request msgs=${r.captureRequestsAttempted} missing-asset msgs=${r.missingAssetsAttempted} blocked msgs=${r.blockedMessages.length}`);
-    console.log(`API requests (all API origin)=${r.apiRequests} /api=${r.runtimeRequestsToApi} live-api=${r.liveApiCalls ?? 0} fetch-assets=${r.fetchAssetsCalls ?? 0} frame=${r.frameCalls ?? 0}`);
+    console.log(`API requests (all API origin)=${r.apiRequests} /api=${r.runtimeRequestsToApi} live-api=${r.liveApiCalls ?? 0} media=${r.mediaApiCalls ?? 0} media206=${r.mediaApi206 ?? 0} fetch-assets=${r.fetchAssetsCalls ?? 0} frame=${r.frameCalls ?? 0}`);
     console.log(`API bytes=${r.apiBytes} byPath=${JSON.stringify(r.apiRequestsByPath)}`);
     if (r.ui?.stats) console.log(`Packed UI stats: ${r.ui.stats}`);
     if (r.ui?.blockedCount) console.log(`UI blocked count: ${r.ui.blockedCount}; last: ${r.ui.blockedTitle || ''}`);
     console.log(`JS errors: ${r.jsErrors.length}`);
     if (r.youtubePlayback) {
-      console.log(`YouTube/media: videoFrames=${r.youtubePlayback.videoFrames} ` + JSON.stringify(r.youtubePlayback.playback));
+      console.log(`YouTube/media: videoFrames=${r.youtubePlayback.videoFrames} 5s=` + JSON.stringify(r.youtubePlayback.playback5s) + ` 20s=` + JSON.stringify(r.youtubePlayback.playback20s));
+      if (r.youtubePlayback.screenshots) console.log(`Playback screenshots: ${JSON.stringify(r.youtubePlayback.screenshots)}`);
     }
     console.log(`Screenshot: ${r.screenshot} | looksRight=${r.screenshotLooksRight} | ${r.visualSummary}`);
   }

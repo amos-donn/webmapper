@@ -41,8 +41,8 @@ function corsHeaders(request: Request): Record<string, string> {
     'Access-Control-Allow-Origin': origin || '*',
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding, X-WM-Cookies',
-    'Access-Control-Expose-Headers': 'X-WM-Gzip, Content-Encoding, X-WM-Final-Url, X-WM-Title, X-WM-Host, X-WM-Upstream-Status',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding, X-WM-Cookies, Range, If-Range',
+    'Access-Control-Expose-Headers': 'X-WM-Gzip, Content-Encoding, X-WM-Final-Url, X-WM-Title, X-WM-Host, X-WM-Upstream-Status, Content-Range, Accept-Ranges, Content-Length',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -810,6 +810,77 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       return json(result);
     }
 
+    if (url.pathname === '/api/media') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
+          status: 405,
+          headers: { 'Content-Type': 'application/json; charset=utf-8', Allow: 'GET, HEAD' },
+        });
+      }
+      const target = (url.searchParams.get('url') ?? '').trim();
+      if (!target || target.length > 4096) return json({ ok: false, error: 'invalid-url' }, 400);
+      let parsed: URL;
+      try {
+        parsed = new URL(target);
+      } catch {
+        return json({ ok: false, error: 'invalid-url' }, 400);
+      }
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !isPublicHost(parsed.hostname)) {
+        return json({ ok: false, error: 'invalid-url' }, 400);
+      }
+      const rawPage = (url.searchParams.get('pageUrl') ?? '').trim();
+      let referer = '';
+      if (rawPage) {
+        try {
+          const p = new URL(rawPage);
+          if ((p.protocol === 'http:' || p.protocol === 'https:') && isPublicHost(p.hostname)) referer = p.href;
+        } catch {
+          // Ignore a malformed referer.
+        }
+      }
+      const headers: Record<string, string> = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: '*/*',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Cache-Control': 'no-cache',
+      };
+      if (referer) headers.Referer = referer;
+      const range = (request.headers.get('range') ?? '').trim();
+      if (range && range.length <= 120 && /^bytes=\d*-\d*(?:\s*,\s*\d*-\d*)*$/i.test(range)) headers.Range = range;
+      try {
+        const upstream = await fetch(target, {
+          method: request.method,
+          redirect: 'follow',
+          headers,
+          signal: AbortSignal.timeout(20_000),
+        });
+        const responseHeaders: Record<string, string> = {
+          'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream',
+          'Cache-Control': 'no-store',
+          'X-WM-Final-Url': encodeURIComponent(upstream.url || target),
+          'X-WM-Upstream-Status': String(upstream.status),
+          'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
+        };
+        const contentRange = upstream.headers.get('content-range');
+        if (contentRange) responseHeaders['Content-Range'] = contentRange;
+        const length = upstream.headers.get('content-length');
+        if (length) responseHeaders['Content-Length'] = length;
+        return new Response(request.method === 'HEAD' ? null : upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: responseHeaders,
+        });
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: 'fetch-error' }), {
+          status: 502,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+    }
+
     if (url.pathname === '/api/live-api') {
       if (request.method !== 'POST') {
         return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
@@ -898,7 +969,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         })
         .filter((item): item is { url: string; kind: string | undefined } => Boolean(item));
       if (items.length !== body.items.length) return badRequest('One or more asset addresses are invalid.', '');
-      const results = await fetchPendingAssets(pageUrlNorm, items);
+      const results = await fetchPendingAssets(pageUrlNorm, items, 20_000);
       return json({ ok: true, results });
     }
 
