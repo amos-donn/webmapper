@@ -3235,7 +3235,7 @@ function checkSiteError(){
     var visible=normTxt(txt);
     var scopeTxt=(title+' '+hTxt+' '+metaTxt).trim();
     var statusCode=/(^|[^0-9])(4[0-9][0-9]|5[0-9][0-9])([^0-9]|$)/.test(scopeTxt);
-    if(visible.length>1&&visible.length<=3000&&(statusCode||errRe.test(scopeTxt||title||hTxt))&&errRe.test(visible)&&(statusCode||errRe.test(title||hTxt))){
+    if(visible.length>1&&visible.length<=3000&&(statusCode||errRe.test(scopeTxt||title||hTxt))&&errRe.test(visible)&&(statusCode||errRe.test(title+' '+hTxt))){
       var lowHay=(title+' '+hTxt+' '+metaTxt+' '+visible.slice(0,700)).toLowerCase();
       var reason=normTxt(hTxt||title||visible).slice(0,120).replace(/[. ]+$/,'');
       var errMsg;
