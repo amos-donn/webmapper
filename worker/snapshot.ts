@@ -1832,7 +1832,7 @@ var wmInternalFrameSet=false;
 var WM_FRAME_ATTRS='allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-presentation allow-orientation-lock allow-pointer-lock allow-downloads';
 function wmFrameReasonText(reason){
   var r=String(reason||'');
-  if(/^http-(?:401|403|407|419|429|451|503)$/.test(r)) return 'The frame site refused Webmapper\'s reader (HTTP '+r.slice(5)+'). Webmapper does not try to get around bot checks.';
+  if(/^http-(?:401|403|407|419|429|451|503)$/.test(r)) return "The frame site refused Webmapper's reader (HTTP "+r.slice(5)+"). Webmapper does not try to get around bot checks.";
   if(r.indexOf('http-')===0) return 'The frame site returned an error (HTTP '+r.slice(5)+').';
   if(r==='fetch-error'||r==='read-error') return 'Webmapper could not reach the frame site.';
   if(r==='timeout') return 'The frame took too long to load.';
@@ -2072,7 +2072,7 @@ document.addEventListener('click',function(e){
 function wmShowFormResult(target,status,reason){
   try{
     var old=document.getElementById('wm-form-result'); if(old) old.remove();
-    var host='the site'; try{host=new URL(target).hostname.replace(/^www\./,'');}catch(e){}
+    var host='the site'; try{host=new URL(target).hostname.replace(/^www[.]/,'');}catch(e){}
     var wrap=document.createElement('div');
     wrap.id='wm-form-result'; wrap.setAttribute('data-wm-form-result','true'); wrap.setAttribute('role','alert');
     wrap.style.cssText='position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(247,248,250,0.95);color:#3c4048;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;';
@@ -2996,7 +2996,7 @@ window.addEventListener('load',function(){setTimeout(notifyReady,80);});
 setTimeout(notifyReady,2500);
 function wmHasVisibleContent(){
   try{
-    if((document.body&&document.body.innerText||'').replace(/\s+/g,'').length>0) return true;
+    if(document.body&&document.body.innerText&&document.body.innerText.trim().length>0) return true;
     var els=document.querySelectorAll('canvas,img,svg,video,audio,iframe,object,embed,input,button,select,textarea');
     for(var i=0;i<els.length;i++){
       var r=els[i].getBoundingClientRect();
