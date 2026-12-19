@@ -341,14 +341,27 @@ async function fetchAssetBatch(
   pageUrl: string,
   assets: PendingAsset[],
   signal: AbortSignal,
+  deadline: number,
 ): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   let remaining = assets;
-  for (let attempt = 0; attempt < 3 && remaining.length > 0 && !signal.aborted; attempt += 1) {
+  for (let attempt = 0; attempt < 2 && remaining.length > 0 && !signal.aborted; attempt += 1) {
+    const budget = deadline - Date.now();
+    if (budget <= 0) break;
     if (attempt > 0) {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 250 * attempt));
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 150));
     }
+    const attemptController = new AbortController();
+    const timeoutId = window.setTimeout(
+      () => attemptController.abort(),
+      Math.max(250, Math.min(6_000, budget)),
+    );
+    let timedOut = false;
     try {
+      const combined =
+        typeof AbortSignal.any === 'function'
+          ? AbortSignal.any([signal, attemptController.signal])
+          : attemptController.signal;
       const response = await workerFetch('/api/fetch-assets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -357,7 +370,7 @@ async function fetchAssetBatch(
           pageUrl,
           items: remaining.map((asset) => ({ url: asset.url, kind: asset.kind })),
         }),
-        signal,
+        signal: combined,
       });
       if (!response.ok) continue;
       const data = (await response.json()) as {
@@ -372,9 +385,13 @@ async function fetchAssetBatch(
         }
       }
     } catch {
-      // Retry this small batch below. Missing assets fall back to a blank value.
+      timedOut = attemptController.signal.aborted || signal.aborted;
+      // A stalled batch is not retried. Missing assets fall back to a blank value.
+    } finally {
+      window.clearTimeout(timeoutId);
     }
     remaining = remaining.filter((asset) => !found.has(asset.url));
+    if (timedOut) break;
   }
   return found;
 }
@@ -441,7 +458,8 @@ function writeCachedAssets(db: IDBDatabase | null, entries: Array<{ url: string;
 async function hydratePendingAssets(
   snapshot: PageSnapshot,
   signal: AbortSignal,
-  onProgress?: SnapshotProgressListener,
+  onProgress: SnapshotProgressListener | undefined,
+  deadline: number,
 ): Promise<PageSnapshot> {
   const assets = snapshot.pendingAssets;
   if (!assets || assets.length === 0) return snapshot;
@@ -492,11 +510,16 @@ async function hydratePendingAssets(
   for (let index = 0; index < other.length; index += 16) {
     batches.push(other.slice(index, index + 16));
   }
+  let skippedForTime = false;
   for (let index = 0; index < batches.length; index += ASSET_BATCH_CONCURRENCY) {
+    if (Date.now() >= deadline) {
+      skippedForTime = true;
+      break;
+    }
     const group = batches.slice(index, index + ASSET_BATCH_CONCURRENCY);
     const maps = await Promise.all(
       group.map(async (batch) => {
-        const map = await fetchAssetBatch(snapshot.url, batch, signal);
+        const map = await fetchAssetBatch(snapshot.url, batch, signal, deadline);
         processed = Math.min(total, processed + batch.length);
         onProgress?.({ stage: 'assets', done: processed, total });
         return map;
@@ -517,6 +540,10 @@ async function hydratePendingAssets(
       onProgress?.({ stage: 'assets', done: processed, total });
       break;
     }
+  }
+  if (skippedForTime || Date.now() >= deadline) {
+    processed = total;
+    onProgress?.({ stage: 'assets', done: processed, total });
   }
   try {
     db?.close();
@@ -563,7 +590,9 @@ async function hydratePendingAssets(
   }
   stats.bytes = new TextEncoder().encode(html).byteLength;
   const notes = [...(snapshot.notes || [])];
-  if (missingCount > 0) {
+  if (skippedForTime) {
+    notes.push('Some extra images or files were skipped to finish packing in time.');
+  } else if (missingCount > 0) {
     notes.push('Some extra assets did not load. Use Repack or Fetch to try again.');
   }
   return { ...snapshot, html, stats, notes, pendingAssets: [] };
@@ -697,6 +726,7 @@ export async function requestSnapshot(
         };
       }
 
+      const packDeadline = Date.now() + 30_000;
       const packed = await packHtmlInBrowser(
         source.html,
         source.finalUrl,
@@ -704,11 +734,12 @@ export async function requestSnapshot(
         mode === 'advanced',
         cookieHeader,
         onProgress,
+        packDeadline,
       );
       if (!packed.ok) {
         return packed.url ? packed : { ...packed, url: key };
       }
-      const hydrated = await hydratePendingAssets(packed.snapshot, controller.signal, onProgress);
+      const hydrated = await hydratePendingAssets(packed.snapshot, controller.signal, onProgress, packDeadline);
       const finalResult: SnapshotResponse = { ok: true, snapshot: hydrated };
       if (!personal) memorySnapshots.set(cacheKey, { snapshot: hydrated, cachedAt: Date.now() });
       return finalResult;

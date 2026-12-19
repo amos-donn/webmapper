@@ -5385,12 +5385,15 @@ export interface PendingAssetFetchResult {
 export async function fetchPendingAssets(
   pageUrl: string,
   items: PendingAssetFetchItem[],
+  budgetMs = 8_000,
 ): Promise<PendingAssetFetchResult[]> {
   const batch = items.slice(0, MAX_PENDING_ASSETS_PER_CALL);
+  const batchDeadline = Date.now() + budgetMs;
   const referer = resolveHttp(pageUrl, 'https://example.com/') ?? '';
   const results = await mapLimit(batch, 8, async (item): Promise<PendingAssetFetchResult> => {
     const rawUrl = typeof item.url === 'string' ? item.url.trim() : '';
     if (!rawUrl || rawUrl.length > 2048) return { url: rawUrl, error: 'invalid' };
+    if (Date.now() >= batchDeadline) return { url: rawUrl, error: 'timeout' };
     const resolved = resolveHttp(rawUrl, pageUrl);
     if (!resolved) return { url: rawUrl, error: 'invalid' };
     if (isTrackerUrl(resolved)) return { url: rawUrl, error: 'tracker' };
@@ -5416,6 +5419,9 @@ export async function fetchPendingAssets(
         : guessKind(resolved, hint);
     let response: Response | null = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      const remaining = batchDeadline - Date.now();
+      if (remaining <= 0) return { url: rawUrl, error: 'timeout' };
+      const itemTimeout = Math.max(250, Math.min(PACK_ASSET_TIMEOUT_MS, remaining));
       try {
         const headers: Record<string, string> = {
           'User-Agent': USER_AGENT,
@@ -5428,9 +5434,13 @@ export async function fetchPendingAssets(
           method: 'GET',
           redirect: 'follow',
           headers,
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          signal: AbortSignal.timeout(itemTimeout),
         });
-        if ((next.status === 502 || next.status === 503 || next.status === 504) && attempt === 0) {
+        if (
+          (next.status === 502 || next.status === 503 || next.status === 504) &&
+          attempt === 0 &&
+          batchDeadline - Date.now() > 500
+        ) {
           try {
             await next.body?.cancel();
           } catch {
@@ -5441,8 +5451,10 @@ export async function fetchPendingAssets(
         }
         response = next;
         break;
-      } catch {
-        if (attempt === 0) {
+      } catch (error) {
+        const name = error instanceof Error ? error.name : '';
+        if (name === 'TimeoutError' || name === 'AbortError') return { url: rawUrl, error: 'timeout' };
+        if (attempt === 0 && batchDeadline - Date.now() > 500) {
           await new Promise((resolve) => setTimeout(resolve, 120));
           continue;
         }

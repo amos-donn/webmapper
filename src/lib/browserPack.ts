@@ -136,11 +136,12 @@ export async function packHtmlInBrowser(
   advanced: boolean,
   cookies: string,
   onProgress?: ProgressListener,
+  deadline?: number,
 ): Promise<SnapshotResponse> {
   installProxyFetch();
   activeCookies = cookies;
   const packStartedAt = Date.now();
-  const packDeadline = packStartedAt + 30_000;
+  const packDeadline = deadline ?? packStartedAt + 30_000;
   try {
     let run: SnapshotPackRun = await startSnapshotFromHtml(
       html,
