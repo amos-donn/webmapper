@@ -2867,7 +2867,6 @@ if(typeof NativeWorker==='function'){
           w.terminate=function(){};
           w.dispatchEvent=function(){return true;};
         };
-        stub.prototype=NativeWorker.prototype;
         try{return new stub();}catch(e){throw new Error('Offline snapshot: worker not packed');}
       }
       throw new Error('Offline snapshot: worker not packed');
