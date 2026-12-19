@@ -2419,7 +2419,7 @@ function wmFinishLateScript(el){
 }
 window.__wmCurrentScriptEl=function(src,attr){
   var s=document.createElement('script');
-  s.setAttribute('src',attr||src);
+  try{var a=document.createAttribute('src');a.value=attr||src;s.setAttributeNode(a);}catch(e){}
   try{Object.defineProperty(s,'src',{configurable:true,enumerable:true,value:src});}catch(e){}
   return s;
 };
