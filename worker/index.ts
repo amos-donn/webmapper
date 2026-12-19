@@ -893,10 +893,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       return json({ ok: true, service: 'webmapper' });
     }
 
-    if (url.pathname.startsWith('/api/')) {
-      return json({ ok: false, error: 'Not found' }, 404);
-    }
-
+    // Snapshot frame shells can use paths like /api/fs.html from the source
+    // page. Serve them before the /api/ catch-all so those pages can start.
     if (request.method === 'GET' && url.searchParams.has('__wm_frame')) {
       return new Response(FRAME_SHELL_HTML, {
         headers: {
@@ -905,6 +903,10 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           'X-Content-Type-Options': 'nosniff',
         },
       });
+    }
+
+    if (url.pathname.startsWith('/api/')) {
+      return json({ ok: false, error: 'Not found' }, 404);
     }
 
     if (request.method !== 'GET' && request.method !== 'HEAD') {
