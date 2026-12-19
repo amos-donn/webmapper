@@ -73,7 +73,7 @@ interface KindLimit {
 
 const KIND_LIMITS: Record<ResourceKind, KindLimit> = {
   css: { perFile: 1_200_000, total: 3_000_000, maxFetches: 24 },
-  js: { perFile: 8_000_000, total: 12_000_000, maxFetches: 75 },
+  js: { perFile: 8_000_000, total: 12_000_000, maxFetches: 110 },
   data: { perFile: 3_000_000, total: 4_000_000, maxFetches: 32 },
   image: { perFile: 6_000_000, total: 18_000_000, maxFetches: 90 },
   font: { perFile: 1_200_000, total: 2_500_000, maxFetches: 18 },
@@ -83,7 +83,7 @@ const KIND_LIMITS: Record<ResourceKind, KindLimit> = {
 
 const ADVANCED_KIND_LIMITS: Record<ResourceKind, KindLimit> = {
   css: { perFile: 2_000_000, total: 4_000_000, maxFetches: 36 },
-  js: { perFile: 10_000_000, total: 18_000_000, maxFetches: 140 },
+  js: { perFile: 10_000_000, total: 18_000_000, maxFetches: 180 },
   data: { perFile: 12_000_000, total: 10_000_000, maxFetches: 96 },
   image: { perFile: 9_000_000, total: 22_000_000, maxFetches: 150 },
   font: { perFile: 3_000_000, total: 5_000_000, maxFetches: 28 },
@@ -4119,8 +4119,16 @@ async function packHtml(
     }
     return { candidate, fetched: false, entry: null as RuntimeEntry | null };
   });
+  let runtimeChars = 0;
+  const runtimeCharCap = ctx.advanced ? 2_500_000 : 1_200_000;
   for (const item of endpointResults) {
     if (item.entry) {
+      const entryChars = (item.entry.text?.length ?? 0) + (item.entry.b64?.length ?? 0);
+      if (runtimeChars + entryChars > runtimeCharCap) {
+        ctx.stats.skipped += 1;
+        continue;
+      }
+      runtimeChars += entryChars;
       ctx.runtimeEntries[item.candidate.url] = item.entry;
       ctx.runtimeUrls.push(item.candidate.url);
       ctx.stats.runtimeData += 1;

@@ -453,7 +453,15 @@ async function hydratePendingAssets(
   const maxAssets = snapshot.packMode === 'advanced' ? 260 : 180;
   const wanted = allWanted.slice(0, maxAssets);
   const total = wanted.length;
-  const payloadBudget = snapshot.packMode === 'advanced' ? 34_000_000 : 14_000_000;
+  // Very large pages already carry a big HTML document. Keep the extra
+  // pending-asset payload smaller there so the frame can load without
+  // exhausting browser memory.
+  const payloadBudget =
+    snapshot.packMode === 'advanced'
+      ? snapshot.html.length > 8_000_000
+        ? 2_000_000
+        : 34_000_000
+      : 14_000_000;
   let acceptedChars = 0;
   let processed = 0;
   if (total > 0) onProgress?.({ stage: 'assets', done: 0, total });
