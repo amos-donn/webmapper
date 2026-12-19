@@ -162,6 +162,24 @@ export async function packHtmlInBrowser(
         url: requestedUrl,
       };
     }
+    if (run.response.ok) {
+      const html = run.response.snapshot.html || '';
+      const bytes = new TextEncoder().encode(html).byteLength;
+      const importMapMatch = /<script type="importmap">([\s\S]*?)<\/script>/i.exec(html);
+      const importMapChars = importMapMatch ? importMapMatch[1].length : 0;
+      // Module-heavy pages with a huge packed HTML document can exhaust a
+      // browser tab while starting. Stop before loading the frame and show a
+      // measured size card instead of crashing.
+      if (bytes > 9_000_000 && importMapChars > 6_500_000) {
+        const mb = (bytes / 1_000_000).toFixed(1);
+        return {
+          ok: false,
+          code: 'too_large',
+          message: `This page is too large to run offline (${mb} MB packed). Webmapper stopped before loading it to keep your browser safe. Open the live page instead.`,
+          url: run.response.snapshot.url || requestedUrl,
+        };
+      }
+    }
     return run.response;
   } catch {
     return {
