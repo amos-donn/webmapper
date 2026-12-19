@@ -3241,7 +3241,7 @@ function checkSiteError(){
     if(visible.length>1&&visible.length<=3000&&(statusCode||strongBody||errRe.test(scopeTxt||title||hTxt))&&(errRe.test(visible)||strongBody)&&(statusCode||strongBody||errRe.test(title+' '+hTxt))){
       var lowHay=(title+' '+hTxt+' '+metaTxt+' '+visible.slice(0,700)).toLowerCase();
       var reason=normTxt(hTxt||title||visible).slice(0,120).replace(/[. ]+$/,'');
-      var mapError=strongBody||/bing\.com\/maps/i.test(String(PAGE_URL||'')+' '+location.href)||/mapsv10/i.test(visible);
+      var mapError=strongBody||/bing[.]com.maps/i.test(String(PAGE_URL||'')+' '+location.href)||/mapsv10/i.test(visible);
       var errMsg;
       if(mapError) errMsg='This map could not load offline. It needs its live map service and script files that Webmapper cannot pack. Webmapper stopped instead of showing the source site error text. Open the live map in your browser instead.';
       else if(/rate[- ]?limit|too many requests|(^|[^0-9])429([^0-9]|$)/.test(lowHay)) errMsg='This site refused the request because it is limiting automated readers: "'+reason+'". Webmapper stopped instead of showing the source site error page. Try again later or open the live page.';
@@ -4802,7 +4802,7 @@ export function detectSourceErrorPage(html: string, pageUrl = ''): SourceErrorPa
 
   const statusMatch = scope.match(/\b(?:4\d\d|5\d\d)\b/);
   const strongBody = /can't use this link|failed to fetch dynamically|failed to load dynamically|mapsv10/i.test(text);
-  if (strongBody || /bing\.com\/maps/i.test(pageUrl)) {
+  if (strongBody || /bing[.]com.maps/i.test(pageUrl)) {
     return {
       reason: 'map could not load',
       message:
