@@ -3344,8 +3344,8 @@ function wmCheckBlankPage(){
     try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:'This page did not start offline',message:msg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
   }catch(e){}
 }
-setTimeout(wmCheckBlankPage,4000);
-setTimeout(wmCheckBlankPage,6500);
+setTimeout(wmCheckBlankPage,9000);
+setTimeout(wmCheckBlankPage,13000);
 var wmLoaderHits=0;
 function wmHasStuckCanvasLoader(){
   try{
@@ -4176,28 +4176,33 @@ async function packHtml(
   // Runtime data: serve captured GET responses from the fetch/XHR shim.
   const maxRuntimeEndpoints = ctx.advanced ? ADVANCED_MAX_RUNTIME_ENDPOINTS : MAX_RUNTIME_ENDPOINTS;
   const endpoints = [...runtimeCandidates.values()].slice(0, maxRuntimeEndpoints);
-  const endpointResults = await mapLimit(endpoints, 16, async (candidate) => {
-    if (candidate.method !== 'GET') return { candidate, entry: null as RuntimeEntry | null, fetched: false };
-    const existing = ctx.anyByUrl.get(candidate.url);
-    if (existing?.ok) {
-      if (existing.text !== undefined) {
-        return { candidate, fetched: true, entry: { status: existing.status || 200, mime: existing.mime || 'text/plain', text: existing.text } };
-      }
-      if (existing.base64) {
-        return { candidate, fetched: true, entry: { status: existing.status || 200, mime: existing.mime || 'application/octet-stream', b64: existing.base64 } };
-      }
-    }
-    const res = await fetchResource(ctx, candidate.url, 'data');
-    if (res.ok) {
-      if (res.text !== undefined) {
-        return { candidate, fetched: true, entry: { status: res.status || 200, mime: res.mime || 'application/json', text: res.text } };
-      }
-      if (res.base64) {
-        return { candidate, fetched: true, entry: { status: res.status || 200, mime: res.mime || 'application/octet-stream', b64: res.base64 } };
-      }
-    }
-    return { candidate, fetched: false, entry: null as RuntimeEntry | null };
-  });
+  // Advanced mode fetches boot data after the frame starts, when a page script
+  // asks for it. This removes up to 48 data downloads from the pre-frame wait.
+  const endpointResults: Array<{ candidate: RuntimeCandidate; entry: RuntimeEntry | null; fetched: boolean }> =
+    ctx.advanced
+      ? []
+      : await mapLimit(endpoints, 16, async (candidate) => {
+          if (candidate.method !== 'GET') return { candidate, entry: null as RuntimeEntry | null, fetched: false };
+          const existing = ctx.anyByUrl.get(candidate.url);
+          if (existing?.ok) {
+            if (existing.text !== undefined) {
+              return { candidate, fetched: true, entry: { status: existing.status || 200, mime: existing.mime || 'text/plain', text: existing.text } };
+            }
+            if (existing.base64) {
+              return { candidate, fetched: true, entry: { status: existing.status || 200, mime: existing.mime || 'application/octet-stream', b64: existing.base64 } };
+            }
+          }
+          const res = await fetchResource(ctx, candidate.url, 'data');
+          if (res.ok) {
+            if (res.text !== undefined) {
+              return { candidate, fetched: true, entry: { status: res.status || 200, mime: res.mime || 'application/json', text: res.text } };
+            }
+            if (res.base64) {
+              return { candidate, fetched: true, entry: { status: res.status || 200, mime: res.mime || 'application/octet-stream', b64: res.base64 } };
+            }
+          }
+          return { candidate, fetched: false, entry: null as RuntimeEntry | null };
+        });
   let runtimeChars = 0;
   const runtimeCharCap = ctx.advanced ? 2_500_000 : 1_200_000;
   for (const item of endpointResults) {
