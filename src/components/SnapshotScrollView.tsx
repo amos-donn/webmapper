@@ -49,6 +49,35 @@ export function SnapshotScrollView({
   runtimeErrorCallbackRef.current = onRuntimeError;
   scrollCallbackRef.current = onScrollState;
   const [ready, setReady] = useState(false);
+  const frameBoxRef = useRef<HTMLDivElement>(null);
+  const [frameBox, setFrameBox] = useState({ width: 0, height: 0 });
+
+  // Match the window layout width that Interact gives the same page. Map's
+  // panel is narrower, so render the frame at window size and scale it to fit.
+  useEffect(() => {
+    const el = frameBoxRef.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      setFrameBox((prev) =>
+        Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
+          ? prev
+          : { width: rect.width, height: rect.height },
+      );
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const layoutWidth = typeof window === 'undefined' ? 1280 : Math.max(320, window.innerWidth);
+  const layoutHeight = typeof window === 'undefined' ? 857 : Math.max(400, window.innerHeight - 43);
+  const frameScale =
+    frameBox.width > 0 && frameBox.height > 0
+      ? Math.min(1, frameBox.width / layoutWidth, frameBox.height / layoutHeight)
+      : 1;
 
   useEffect(() => {
     setReady(false);
@@ -435,6 +464,7 @@ export function SnapshotScrollView({
 
   return (
     <div
+      ref={frameBoxRef}
       className="full-page-snapshot-frame"
       data-full-page-snapshot-frame="true"
       data-full-page-frame-ready={ready ? 'true' : 'false'}
@@ -447,6 +477,12 @@ export function SnapshotScrollView({
         referrerPolicy="no-referrer"
         src={frameShellUrl(snapshot.url, frameNonce)}
         data-full-page-frame="true"
+        style={{
+          width: layoutWidth,
+          height: layoutHeight,
+          transform: `scale(${frameScale})`,
+          transformOrigin: 'top left',
+        }}
       />
       {!ready ? (
         <div className="interact-frame-wait" role="status" aria-live="polite">
