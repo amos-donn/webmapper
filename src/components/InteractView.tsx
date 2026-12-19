@@ -527,6 +527,9 @@ export function InteractView({
   const missingTriedRef = useRef<Set<string>>(new Set());
   const missingTimerRef = useRef<number | null>(null);
   const siteCookiesRef = useRef<Map<string, Map<string, string>>>(new Map());
+  const lastBeatRef = useRef(Date.now());
+  const frameReadyRef = useRef(false);
+  frameReadyRef.current = frameReady;
 
   useEffect(
     () => () => {
@@ -885,6 +888,29 @@ export function InteractView({
   };
 
   useEffect(() => {
+    if (phase !== 'player' || !snapshot) return;
+    lastBeatRef.current = Date.now();
+    const beatTimer = window.setInterval(() => {
+      const gap = Date.now() - lastBeatRef.current;
+      if (gap < (frameReadyRef.current ? 5_500 : 12_000)) return;
+      window.clearInterval(beatTimer);
+      const errorUrl = snapshot.url || currentEntryRef.current?.url || '';
+      setLinks([]);
+      setLinksOpen(false);
+      setPackError({
+        code: 'unpackable',
+        heading: 'This page crashed offline',
+        message:
+          'The page scripts crashed the offline frame. Webmapper closed it to keep your browser safe. Open the live page instead.',
+        url: errorUrl,
+        runtime: true,
+      });
+      setPhase('error');
+    }, 500);
+    return () => window.clearInterval(beatTimer);
+  }, [phase, snapshot, frameNonce]);
+
+  useEffect(() => {
     if (phase !== 'player' || !snapshot || frameReady) return;
     const timer = window.setTimeout(() => {
       const errorUrl = snapshot.url || currentEntryRef.current?.url || '';
@@ -989,6 +1015,7 @@ export function InteractView({
       const data = event.data as Record<string, unknown> | null;
       if (!data) return;
       if (data.source === 'webmapper-snapshot-shell' && data.type === 'shell-ready') {
+        lastBeatRef.current = Date.now();
         const active = snapshotRef.current;
         if (active?.html) {
           try {
@@ -1001,6 +1028,7 @@ export function InteractView({
         return;
       }
       if (data.source !== 'webmapper-snapshot-frame') return;
+      lastBeatRef.current = Date.now();
       if (data.type === 'live-request') {
         const id = typeof data.id === 'number' || typeof data.id === 'string' ? data.id : 0;
         const rawUrl = typeof data.url === 'string' ? data.url : '';

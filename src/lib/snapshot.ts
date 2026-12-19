@@ -472,7 +472,7 @@ async function hydratePendingAssets(
   // Load critical assets before the frame starts: scripts, styles, data, fonts
   // and the first images in document order. Lazy images below the first view
   // are requested by the runtime after the frame is already on screen.
-  const imageCap = snapshot.packMode === 'advanced' ? 28 : 20;
+  const imageCap = snapshot.packMode === 'advanced' ? 14 : 10;
   const critical: PendingAsset[] = [];
   let criticalImages = 0;
   for (const asset of allWanted) {
@@ -759,7 +759,7 @@ export async function requestSnapshot(
       if (!packed.ok) {
         return packed.url ? packed : { ...packed, url: key };
       }
-      const hydrateDeadline = Math.min(packDeadline, Date.now() + 3_500);
+      const hydrateDeadline = Math.min(packDeadline, Date.now() + 2_000);
       const hydrated = await hydratePendingAssets(packed.snapshot, controller.signal, onProgress, hydrateDeadline);
       const finalResult: SnapshotResponse = { ok: true, snapshot: hydrated };
       if (!personal) memorySnapshots.set(cacheKey, { snapshot: hydrated, cachedAt: Date.now() });

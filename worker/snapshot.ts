@@ -53,8 +53,8 @@ const PACK_DEADLINE_MS = 28_000;
 const MAX_IMPORT_DEPTH = 5;
 const ADVANCED_MAX_PACK_FETCHES = 480;
 const ADVANCED_MAX_MODULE_ASSETS = 140;
-const ADVANCED_MAX_DYNAMIC_SCRIPT_CHUNKS = 72;
-const ADVANCED_MAX_RUNTIME_ENDPOINTS = 48;
+const ADVANCED_MAX_DYNAMIC_SCRIPT_CHUNKS = 40;
+const ADVANCED_MAX_RUNTIME_ENDPOINTS = 28;
 const ADVANCED_MAX_RAW_BYTES = 56_000_000;
 const ADVANCED_ASSET_CAP = 280;
 const MAX_PACK_FRAMES = 8;
@@ -1508,6 +1508,7 @@ var WM_SCRIPTS=${scriptsJson};
 var WM_WORKERS=${workersJson};
 var WM_PENDING=(window.__wmPending&&typeof window.__wmPending==='object')?window.__wmPending:{};
 var WM_PENDING_CSS={};
+try{setInterval(function(){try{parent.postMessage({source:'webmapper-snapshot-frame',type:'heartbeat'},'*');}catch(e){}},1000);}catch(e){}
 try{
   var wmDocOpen=document.open.bind(document),wmDocWrite=document.write.bind(document),wmDocWriteln=document.writeln.bind(document);
   document.open=function(){ if(document.readyState==='loading') return wmDocOpen.apply(document,arguments); reportBlocked(String(PAGE_URL||''),'GET','document-open'); return document; };

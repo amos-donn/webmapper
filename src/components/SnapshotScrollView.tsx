@@ -40,6 +40,10 @@ export function SnapshotScrollView({
   const errorCallbackRef = useRef(onError);
   const runtimeErrorCallbackRef = useRef(onRuntimeError);
   const scrollCallbackRef = useRef(onScrollState);
+  const lastBeatRef = useRef(Date.now());
+  const readyRef = useRef(false);
+  const crashedRef = useRef(false);
+  const siteCookiesRef = useRef<Map<string, Map<string, string>>>(new Map());
   readyCallbackRef.current = onReady;
   errorCallbackRef.current = onError;
   runtimeErrorCallbackRef.current = onRuntimeError;
@@ -48,6 +52,9 @@ export function SnapshotScrollView({
 
   useEffect(() => {
     setReady(false);
+    readyRef.current = false;
+    crashedRef.current = false;
+    lastBeatRef.current = Date.now();
     capturedRef.current = { assets: {}, scripts: {} };
     missingQueueRef.current.clear();
     missingCacheRef.current.clear();
@@ -151,8 +158,10 @@ export function SnapshotScrollView({
       if (!frame || event.source !== frame.contentWindow) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data) return;
+      if (data.source === 'webmapper-snapshot-frame') lastBeatRef.current = Date.now();
 
       if (data.source === 'webmapper-snapshot-shell' && data.type === 'shell-ready') {
+        lastBeatRef.current = Date.now();
         try {
           const html = withSnapshotScrollBridge(
             injectCapturedResources(snapshot.html, capturedRef.current),
@@ -175,6 +184,8 @@ export function SnapshotScrollView({
       if (data.source !== 'webmapper-snapshot-frame') return;
 
       if (data.type === 'ready') {
+        readyRef.current = true;
+        lastBeatRef.current = Date.now();
         setReady(true);
         readyCallbackRef.current?.();
         try {
@@ -225,17 +236,125 @@ export function SnapshotScrollView({
       }
 
       if (data.type === 'live-request') {
-        // The Map full-page view has no live network. Reject the page script's
-        // request right away instead of leaving it waiting for the timeout.
-        const id = typeof data.id === 'number' ? data.id : 0;
-        try {
-          frame.contentWindow?.postMessage(
-            { source: 'webmapper-host', type: 'live-result', id, ok: false },
-            '*',
-          );
-        } catch {
-          // The runtime timeout still clears the request.
+        // Scripts that build extra page sections call live API endpoints. Use
+        // the same Worker path as Interact so Map shows the same content.
+        const id = typeof data.id === 'number' || typeof data.id === 'string' ? data.id : 0;
+        const rawUrl = typeof data.url === 'string' ? data.url : '';
+        const method = typeof data.method === 'string' ? data.method.toUpperCase() : 'GET';
+        const reply = (payload: Record<string, unknown>) => {
+          try {
+            frameRef.current?.contentWindow?.postMessage(
+              { source: 'webmapper-host', type: 'live-result', id, ...payload },
+              '*',
+            );
+          } catch {
+            // The runtime request timeout handles a closed frame.
+          }
+        };
+        if (
+          !id ||
+          !rawUrl ||
+          snapshot.packMode !== 'advanced' ||
+          !['GET', 'HEAD', 'POST'].includes(method)
+        ) {
+          reply({ ok: false });
+          return;
         }
+        const rawHeaders =
+          data.headers && typeof data.headers === 'object'
+            ? (data.headers as Record<string, unknown>)
+            : {};
+        const headers: Record<string, string> = {};
+        let headerCount = 0;
+        for (const [key, value] of Object.entries(rawHeaders)) {
+          if (headerCount >= 20) break;
+          if (typeof value !== 'string' || key.length > 64 || value.length > 1024) continue;
+          headers[key.toLowerCase()] = value;
+          headerCount += 1;
+        }
+        const bodyBase64 = typeof data.bodyBase64 === 'string' ? data.bodyBase64 : undefined;
+        if (bodyBase64 && bodyBase64.length > 1_400_000) {
+          reply({ ok: false });
+          return;
+        }
+        const pageUrl = snapshot.url;
+        let originKey = pageUrl;
+        try {
+          originKey = new URL(pageUrl).origin;
+        } catch {
+          // Keep the raw page URL as the isolation key.
+        }
+        void (async () => {
+          let payload: Record<string, unknown> = { ok: false };
+          try {
+            const controller = new AbortController();
+            const timer = window.setTimeout(() => controller.abort(), 18_000);
+            try {
+              const jar = siteCookiesRef.current.get(originKey);
+              const requestHeaders: Record<string, string> = { ...headers };
+              if (jar && jar.size > 0 && !requestHeaders.cookie) {
+                requestHeaders.cookie = [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+              }
+              const response = await workerFetch('/api/live-api', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                cache: 'no-store',
+                body: JSON.stringify({
+                  pageUrl,
+                  url: rawUrl,
+                  method,
+                  headers: requestHeaders,
+                  ...(bodyBase64 ? { bodyBase64 } : {}),
+                }),
+                signal: controller.signal,
+              });
+              const result = (await response.json()) as {
+                ok?: boolean;
+                status?: number;
+                statusText?: string;
+                mime?: string;
+                url?: string;
+                bodyBase64?: string;
+                setCookies?: string[];
+                redirected?: boolean;
+                finalMethod?: string;
+              };
+              if (result && Array.isArray(result.setCookies)) {
+                const nextJar = new Map(jar ?? []);
+                for (const rawCookie of result.setCookies) {
+                  if (typeof rawCookie !== 'string') continue;
+                  const pair = rawCookie.split(';')[0] ?? '';
+                  const eq = pair.indexOf('=');
+                  if (eq <= 0) continue;
+                  const name = pair.slice(0, eq).trim();
+                  const value = pair.slice(eq + 1).trim();
+                  if (!name || name.length > 120) continue;
+                  if (!value || /max-age=0\b|expires=thu, 01 jan 1970/i.test(rawCookie)) nextJar.delete(name);
+                  else nextJar.set(name, value.slice(0, 900));
+                }
+                if (nextJar.size > 0) siteCookiesRef.current.set(originKey, nextJar);
+                else siteCookiesRef.current.delete(originKey);
+              }
+              if (result && result.ok === true) {
+                payload = {
+                  ok: true,
+                  status: Number(result.status) || 200,
+                  statusText: typeof result.statusText === 'string' ? result.statusText : '',
+                  mime: typeof result.mime === 'string' ? result.mime : 'application/octet-stream',
+                  url: typeof result.url === 'string' ? result.url : rawUrl,
+                  bodyBase64: typeof result.bodyBase64 === 'string' ? result.bodyBase64 : '',
+                  redirected: result.redirected === true,
+                  finalMethod: typeof result.finalMethod === 'string' ? result.finalMethod : '',
+                };
+              }
+            } finally {
+              window.clearTimeout(timer);
+            }
+          } catch {
+            payload = { ok: false };
+          }
+          reply(payload);
+        })();
         return;
       }
 
@@ -290,8 +409,22 @@ export function SnapshotScrollView({
     };
 
     window.addEventListener('message', onMessage);
+    // A crashed renderer stops the frame heartbeat but the parent page stays
+    // alive. Show a clean card instead of a dead or blank frame.
+    const beatTimer = window.setInterval(() => {
+      if (crashedRef.current) return;
+      const gap = Date.now() - lastBeatRef.current;
+      if (gap < (readyRef.current ? 5_500 : 12_000)) return;
+      crashedRef.current = true;
+      runtimeErrorCallbackRef.current?.({
+        heading: 'This page crashed offline',
+        message:
+          'The page scripts crashed the offline frame. Webmapper closed it to keep your browser safe. Open the live page instead.',
+      });
+    }, 500);
     return () => {
       window.removeEventListener('message', onMessage);
+      window.clearInterval(beatTimer);
       if (missingTimerRef.current !== null) {
         window.clearTimeout(missingTimerRef.current);
         missingTimerRef.current = null;

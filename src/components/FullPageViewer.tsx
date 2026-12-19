@@ -347,7 +347,7 @@ export function FullPageViewer({
               </h3>
               <p>
                 {snapshotRender
-                  ? `Webmapper packs ${hostOf(url)} and its files, runs its scripts, and shows the page in a read-only frame with no live network.`
+                  ? `Webmapper packs ${hostOf(url)} and its files, runs its scripts, and shows the page in a read-only frame.`
                   : `Fetching and rendering ${hostOf(url)} in full. Only this page loads; the rest of the map keeps its top previews.`}
               </p>
             </div>
@@ -403,7 +403,7 @@ export function FullPageViewer({
                   <span className="full-page-live-dot" aria-hidden="true" />
                   Packed offline at {readTime(snapshot.packedAt)}
                 </span>
-                <span>No live network in the page view</span>
+                <span>Page scripts stay in the offline frame</span>
                 <button
                   type="button"
                   className="full-page-again"
