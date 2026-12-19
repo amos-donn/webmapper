@@ -530,8 +530,10 @@ async function fetchResource(
       } catch (error) {
         const name = error instanceof Error ? error.name : '';
         if (name === 'TimeoutError' || name === 'AbortError') {
-          ctx.stalledCount += 1;
-          ctx.slowestStallMs = Math.max(ctx.slowestStallMs, Date.now() - itemStarted);
+          if (assetTimeout >= PACK_ASSET_TIMEOUT_MS - 100) {
+            ctx.stalledCount += 1;
+            ctx.slowestStallMs = Math.max(ctx.slowestStallMs, Date.now() - itemStarted);
+          }
           return failResult('timeout');
         }
         if (attempt === 0 && ctx.deadline - Date.now() > 1000) {
@@ -1220,8 +1222,10 @@ async function collectModule(ctx: PackContext, url: string, depth: number, stati
   ctx.moduleSources.set(normalized, { code: res.text, baseUrl: res.finalUrl || normalized });
   const specs = extractImportSpecifiers(res.text);
   const ordered = [...specs.filter((item) => !item.dynamic), ...specs.filter((item) => item.dynamic)];
+  const childTasks: Array<Promise<boolean>> = [];
   for (const item of ordered) {
     if (ctx.moduleSources.size >= moduleCap) break;
+    if (Date.now() >= ctx.deadline) break;
     // Entry/static-graph modules may lazy-load route chunks. A lazy chunk's
     // own dynamic imports usually point at optional catalogs (icons, starter
     // packs, editor toys) that are not needed to render the current page, so
@@ -1232,8 +1236,9 @@ async function collectModule(ctx: PackContext, url: string, depth: number, stati
     const httpResolved = resolveHttp(resolved, ctx.pageUrl);
     if (!httpResolved) continue;
     if (item.dynamic && isLocaleChunk(httpResolved)) continue;
-    await collectModule(ctx, httpResolved, depth + 1, staticGraph && !item.dynamic);
+    childTasks.push(collectModule(ctx, httpResolved, depth + 1, staticGraph && !item.dynamic));
   }
+  await Promise.all(childTasks);
   ctx.moduleLoading.delete(normalized);
   return true;
 }
@@ -3873,6 +3878,7 @@ async function packHtml(
   for (const task of preloadTasks) {
     if (task.kind === 'module') task.el.remove();
   }
+  if (Date.now() >= ctx.deadline) return { html: '', title: titleText };
 
   // Scripts: inline classic scripts, build a module import map, and collect
   // likely runtime data endpoints from inline and external JavaScript.
@@ -3926,6 +3932,7 @@ async function packHtml(
     else scriptPreloads.push(fetchResource(ctx, url, 'js'));
   }
   await Promise.all(scriptPreloads);
+  if (Date.now() >= ctx.deadline) return { html: '', title: titleText };
 
   for (const script of [...doc.querySelectorAll('script')]) {
     if (script.getAttribute('id') === 'wm-snapshot-runtime') continue;
@@ -4078,6 +4085,7 @@ async function packHtml(
     }
   }
 
+  if (Date.now() >= ctx.deadline) return { html: '', title: titleText };
   // Game and app workers are created after boot from scripts. Collect and
   // fetch worker sources, including module worker dependency graphs.
   if (ctx.advanced) {
@@ -4088,11 +4096,12 @@ async function packHtml(
     for (let round = 0; round < 3; round += 1) {
       const refs = [...ctx.workerRefs.values()];
       const before = ctx.workers.size;
-      for (const ref of refs) await collectWorkerScript(ctx, ref);
+      await mapLimit(refs, 6, async (ref) => collectWorkerScript(ctx, ref));
       if (ctx.workers.size === before) break;
     }
   }
 
+  if (Date.now() >= ctx.deadline) return { html: '', title: titleText };
   // Module preload hints can also point at a worker entry.
   if (ctx.advanced) {
     for (const moduleUrl of ctx.moduleSources.keys()) {
@@ -4130,6 +4139,7 @@ async function packHtml(
     }
   });
 
+  if (Date.now() >= ctx.deadline) return { html: '', title: titleText };
   if (removedTrackerScript) addNote(ctx, 'Tracking scripts and pixels were left out.');
   if (removedScript > 0) addNote(ctx, 'Some scripts could not be packed and were left out.');
 
@@ -4322,15 +4332,15 @@ async function packHtml(
       .filter(([url, kind]) =>
         kind === 'data' && /\.(?:json|html?|txt|xml|csv|geojson)(?:[?#]|$)/i.test(url) && !isTrackerUrl(url),
       )
-      .slice(0, 90);
+      .slice(0, 48);
     const nestedAssets = new Map<string, ResourceKind>();
-    for (const [seedUrl] of dataSeeds) {
-      if (ctx.scannedData.has(seedUrl) || ctx.assetDataUrls.has(seedUrl)) continue;
+    await mapLimit(dataSeeds, 8, async ([seedUrl]) => {
+      if (ctx.scannedData.has(seedUrl) || ctx.assetDataUrls.has(seedUrl)) return;
       ctx.scannedData.add(seedUrl);
       const res = await fetchResource(ctx, seedUrl, 'data');
       if (!res.ok) {
-        if (res.reason !== 'deferred') assetWanted.delete(seedUrl);
-        continue;
+        if (res.reason !== 'deferred' && res.reason !== 'timeout') assetWanted.delete(seedUrl);
+        return;
       }
       if (res.text !== undefined) {
         const mime = res.mime || 'text/plain';
@@ -4339,7 +4349,7 @@ async function packHtml(
       } else if (res.base64) {
         ctx.assetDataUrls.set(seedUrl, `data:${res.mime || 'application/octet-stream'};base64,${res.base64}`);
       }
-    }
+    });
     for (const [nestedUrl, nestedKind] of nestedAssets) {
       if (isTrackerUrl(nestedUrl)) continue;
       const existing = assetWanted.get(nestedUrl);
@@ -4376,6 +4386,7 @@ async function packHtml(
     ctx.pendingAssets.push({ token, url, kind });
   }
 
+  if (Date.now() >= ctx.deadline) return { html: '', title: titleText };
   // More round trips are needed; skip the expensive final snapshot build.
   if (ctx.deferred.count > deferredStart) return { html: '', title: titleText };
 
@@ -4957,6 +4968,8 @@ function packTimeoutMessage(ctx: PackContext, elapsedMs: number): string {
   if (ctx.stalledCount > 0) {
     const slowest = (ctx.slowestStallMs / 1000).toFixed(1);
     parts.push(`${ctx.stalledCount} stalled ${ctx.stalledCount === 1 ? 'asset' : 'assets'} (slowest ${slowest}s)`);
+  } else {
+    parts.push('pack deadline reached');
   }
   return `This page took too long to pack (${seconds}s elapsed, ${parts.join(', ')}). Webmapper stopped instead of keeping your browser waiting. Try again or open the live page.`;
 }
@@ -5101,7 +5114,7 @@ async function runSnapshotPack(
     }
     return { status: 'pending', session: nextSession, pendingCount: ctx.pending.size, progress: finalProgress };
   }
-  if (Date.now() >= ctx.deadline && ctx.stalledCount > 0) {
+  if (Date.now() >= ctx.deadline) {
     return {
       status: 'done',
       response: failure('timeout', packTimeoutMessage(ctx, Date.now() - startedAt), session.requestedUrl, pageUrl),
