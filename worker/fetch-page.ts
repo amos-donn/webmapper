@@ -78,6 +78,13 @@ function isChallenge(html: string, headers: Headers): boolean {
     return true;
   }
   const sample = html.slice(0, 12_000);
+  if (
+    html.length < 30_000 &&
+    /(?:awswaf\.com|AwsWafIntegration|awsWafCookieDomainList|AwsWafIntegration|challenge\.js)/i.test(sample) &&
+    !/<input[^>]+type\s*=\s*["']?password/i.test(html)
+  ) {
+    return true;
+  }
   return /(?:cf-error-details|Sorry, you have been blocked|Attention Required! \| Cloudflare|Checking your browser before accessing|Enable JavaScript and cookies to continue|The request could not be satisfied|Request blocked\.|Access Denied<|Error 403 Forbidden)/i.test(
     sample,
   );

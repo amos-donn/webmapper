@@ -4915,6 +4915,13 @@ function looksLikeBotChallengeHtml(html: string): boolean {
   ) {
     return true;
   }
+  if (
+    html.length < 30_000 &&
+    /(?:awswaf\.com|AwsWafIntegration|awsWafCookieDomainList|challenge\.js)/i.test(html) &&
+    !/<input[^>]+type\s*=\s*["']?password/i.test(html)
+  ) {
+    return true;
+  }
   return false;
 }
 
