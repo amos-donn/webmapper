@@ -5892,3 +5892,32 @@ a.full-page-action.is-pressed,
     transform: none;
   }
 }
+
+/* Icon links such as Open live page use the same borderless pressed/focus states. */
+a.interact-icon-btn:focus:not(:focus-visible) {
+  outline: none;
+}
+
+a.interact-icon-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+a.interact-icon-btn:active,
+a.interact-icon-btn.is-pressed {
+  transform: translateY(1px) scale(0.98);
+  filter: brightness(0.9);
+  opacity: 0.88;
+  transition-duration: 55ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  a.interact-icon-btn {
+    transition-duration: 0.01ms !important;
+  }
+
+  a.interact-icon-btn:active,
+  a.interact-icon-btn.is-pressed {
+    transform: none;
+  }
+}

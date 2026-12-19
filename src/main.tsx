@@ -8,7 +8,7 @@ import './styles-refine.css';
 import App from './App';
 
 // Brief pressed feedback for every button, including touch and keyboard activation.
-const PRESS_SELECTOR = 'button, [role="button"], .full-page-action, .site-dialog-btn';
+const PRESS_SELECTOR = 'button, [role="button"], .full-page-action, .site-dialog-btn, .interact-icon-btn';
 const pressTimers = new WeakMap<HTMLElement, number>();
 
 function pressable(target: EventTarget | null): HTMLElement | null {
