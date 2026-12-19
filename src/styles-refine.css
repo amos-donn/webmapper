@@ -5385,7 +5385,7 @@ a.full-page-action.is-pressed,
   left: 0;
   top: calc(100% + 6px);
   z-index: 70;
-  max-width: min(560px, calc(100vw - 16px));
+  max-width: min(560px, calc(100vw - 36px));
   padding: 6px 9px;
   border-radius: 6px;
   background: var(--ink);
@@ -5743,6 +5743,17 @@ a.full-page-action.is-pressed,
     height: 26px;
   }
 
+  .interact-help-popover {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: 42px;
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 56px);
+    overflow-y: auto;
+  }
+
   .interact-body {
     padding: 0 !important;
   }
@@ -5798,8 +5809,8 @@ a.full-page-action.is-pressed,
   }
 
   .interact-icon-btn svg {
-    width: 13px;
-    height: 13px;
+    width: 14px;
+    height: 14px;
   }
 
   .interact-bar .interact-address {
@@ -5820,11 +5831,6 @@ a.full-page-action.is-pressed,
   .interact-help-btn {
     width: 21px;
     height: 21px;
-  }
-
-  .interact-icon-btn svg {
-    width: 13px;
-    height: 13px;
   }
 
   .interact-links-count {
