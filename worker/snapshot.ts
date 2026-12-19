@@ -1562,6 +1562,7 @@ function requestLive(raw, method, headers, body){
   return liveBodyInfo(body).then(function(info){
     if(info&&info.base64&&info.base64.length>MAX_LIVE_BODY_CHARS) return null;
     var hdrs=liveHeaders(headers);
+    if(!hdrs['cookie']){ try{var ck=document.cookie; if(ck) hdrs['cookie']=ck;}catch(e){} }
     if(info&&info.contentType&&!hdrs['content-type']) hdrs['content-type']=info.contentType;
     return new Promise(function(resolve){
       var id=++liveSeq;
@@ -2100,11 +2101,8 @@ function wmShowFormResult(target,status,reason){
     (document.body||document.documentElement).appendChild(wrap);
   }catch(e){}
 }
-document.addEventListener('submit',function(e){
-  e.preventDefault();
-  if(scrollOnly||!WM_ADVANCED) return;
+function wmSubmitForm(form){
   try{
-    var form=e.target;
     if(!form||String(form.tagName||'').toLowerCase()!=='form') return;
     var rawAction=form.getAttribute('action')||PAGE_URL;
     if(/^javascript:/i.test(rawAction)) return;
@@ -2130,7 +2128,21 @@ document.addEventListener('submit',function(e){
       wmShowFormResult(finalUrl,Number(live.status)||200);
     });
   }catch(err){}
+}
+document.addEventListener('submit',function(e){
+  e.preventDefault();
+  if(scrollOnly||!WM_ADVANCED) return;
+  wmSubmitForm(e.target);
 },true);
+try{
+  var wmNativeFormSubmit=HTMLFormElement.prototype.submit;
+  if(typeof wmNativeFormSubmit==='function'){
+    HTMLFormElement.prototype.submit=function(){
+      if(!scrollOnly&&WM_ADVANCED){ wmSubmitForm(this); return; }
+      return wmNativeFormSubmit.apply(this,arguments);
+    };
+  }
+}catch(e){}
 try{Object.defineProperty(Document.prototype,'baseURI',{configurable:true,get:function(){return PAGE_URL;}});}catch(e){}
 try{
   ['pushState','replaceState'].forEach(function(method){
@@ -2872,6 +2884,7 @@ function wmRelayChildMessage(win,d){
   try{
     var t=d.type;
     if(t==='missing-asset'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'missing-asset',url:d.url,kind:d.kind}); return; }
+    if(t==='site-error'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'site-error',code:d.code,heading:d.heading,message:d.message,url:d.url}); return; }
     if(t==='navigate'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'navigate',url:d.url,title:d.title}); return; }
     if(t==='blocked'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'blocked',url:d.url,method:d.method,transport:d.transport}); return; }
     if(t!=='frame-request'&&t!=='capture-request'&&t!=='live-request') return;
@@ -3025,6 +3038,40 @@ function wmCheckBlankPage(){
 }
 setTimeout(wmCheckBlankPage,7000);
 setTimeout(wmCheckBlankPage,11000);
+var wmLoaderHits=0;
+function wmHasStuckCanvasLoader(){
+  try{
+    var canvas=document.querySelector('canvas');
+    if(!canvas) return false;
+    var cr=canvas.getBoundingClientRect();
+    if(cr.width<80||cr.height<80) return false;
+    var vw=window.innerWidth||cr.width, vh=window.innerHeight||cr.height;
+    var nodes=document.querySelectorAll('.loading-ui,[class*="loading-screen"],[class*="preloader"],[id*="loading"],#spinner');
+    for(var i=0;i<nodes.length;i++){
+      var el=nodes[i];
+      if(!el||((!el.children.length)&&!(el.textContent||'').trim().length)) continue;
+      var cs=getComputedStyle(el);
+      if(cs.display==='none'||cs.visibility==='hidden') continue;
+      if(parseFloat(cs.opacity||'1')<0.15) continue;
+      var b=el.getBoundingClientRect();
+      if(b.width>=vw*0.4&&b.height>=vh*0.4) return true;
+    }
+  }catch(e){ return false; }
+  return false;
+}
+function wmCheckStuckLoader(){
+  if(siteErrorSent) return;
+  try{
+    if(document.readyState==='loading') return;
+    if(wmHasStuckCanvasLoader()){ wmLoaderHits++; } else { wmLoaderHits=0; return; }
+    if(wmLoaderHits<2) return;
+    siteErrorSent=true;
+    var loaderMsg='Webmapper packed this game, but it stayed on its loading screen inside the offline player. It may need a live service or a browser feature Webmapper does not have. Try again, or open the live page.';
+    try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:'This game did not start offline',message:loaderMsg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
+  }catch(e){}
+}
+setTimeout(wmCheckStuckLoader,18000);
+setTimeout(wmCheckStuckLoader,23000);
 })();</script>`;
 }
 

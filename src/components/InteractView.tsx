@@ -1179,9 +1179,10 @@ export function InteractView({
             ? data.heading.trim().slice(0, 120)
             : undefined;
         const errorUrl =
-          typeof data.url === 'string' && data.url.trim()
-            ? data.url.trim()
-            : currentEntryRef.current?.url || snapshotRef.current?.url || '';
+          currentEntryRef.current?.url ||
+          (typeof data.url === 'string' && data.url.trim() ? data.url.trim() : '') ||
+          snapshotRef.current?.url ||
+          '';
         setFrameReady(false);
         setLinks([]);
         setPackError({ code: 'unpackable', message, url: errorUrl, heading, runtime: true });
