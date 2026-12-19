@@ -254,6 +254,11 @@ const ERROR_META: Record<ApiErrorCode, { title: string; icon: IconName; foot: st
     icon: 'alert',
     foot: 'Check the address or try again later.',
   },
+  worker: {
+    title: "Webmapper's Worker had a problem",
+    icon: 'alert',
+    foot: 'This is not the site. Try again in a moment or open the page in your browser.',
+  },
   parse: {
     title: 'HTML could not be read',
     icon: 'alert',

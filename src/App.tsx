@@ -247,6 +247,8 @@ function failureReason(code: string, message?: string): string {
       return 'HTML could not be read';
     case 'network':
       return message?.toLowerCase().includes('redirect') ? 'Too many redirects' : 'Site unreachable';
+    case 'worker':
+      return "Webmapper's Worker had a problem";
     case 'http_error':
       return message?.toLowerCase().includes('redirect') ? 'Too many redirects' : 'Site returned an error';
     default:

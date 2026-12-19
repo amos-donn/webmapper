@@ -249,8 +249,8 @@ function streamSnapshotRun(
         type: 'result',
         response: {
           ok: false,
-          code: 'network',
-          message: 'Webmapper could not pack this page right now. Try again, use the static reader, or open the live page.',
+          code: 'worker',
+          message: 'The Webmapper Worker stopped while packing this page. This is not the site. Try again, use the static reader, or open the live page.',
           url: '',
         },
       });
@@ -444,7 +444,22 @@ export default {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: cors });
     }
-    const response = await handleRequest(request, env);
+    let response: Response;
+    try {
+      response = await handleRequest(request, env);
+    } catch {
+      response = json(
+        {
+          ok: false,
+          code: 'worker',
+          error: 'worker',
+          message:
+            'The Webmapper Worker had a problem finishing this request. This is not the site. Try again in a moment or open the live page.',
+          url: '',
+        },
+        500,
+      );
+    }
     // GitHub Pages runs on a different origin from this Worker. Add the CORS
     // headers once for every API, stream and frame-shell response.
     const headers = new Headers(response.headers);

@@ -117,9 +117,27 @@ async function parseSnapshotResult(response: Response): Promise<SnapshotApiResul
       data = await response.json();
     }
   } catch {
+    if (response.status >= 500 || (!response.ok && response.status >= 400)) {
+      return {
+        ok: false,
+        code: 'worker',
+        message:
+          'The Webmapper Worker had a problem packing this page. This is not the site. Try again in a moment, use the static reader, or open the live page.',
+        url: '',
+      };
+    }
     return null;
   }
   if (data && typeof data === 'object' && 'ok' in data) return data as SnapshotApiResult;
+  if (response.status >= 500) {
+    return {
+      ok: false,
+      code: 'worker',
+      message:
+        'The Webmapper Worker had a problem packing this page. This is not the site. Try again in a moment, use the static reader, or open the live page.',
+      url: '',
+    };
+  }
   return null;
 }
 
@@ -674,10 +692,11 @@ export async function requestSnapshot(
         return {
           ok: false,
           code: 'network',
-          message: 'Webmapper could not pack this page right now. Try again, use the static reader, or open the live page.',
+          message: 'Webmapper lost the connection to its snapshot Worker while packing this page. Try again, use the static reader, or open the live page.',
           url: key,
         };
       }
+      if (!result.ok && !result.url) result = { ...result, url: key };
       if (result.ok) {
         const hydrated = await hydratePendingAssets(result.snapshot, controller.signal, onProgress);
         const finalResult: SnapshotResponse = { ok: true, snapshot: hydrated };

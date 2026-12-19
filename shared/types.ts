@@ -156,6 +156,7 @@ export type ApiErrorCode =
   | 'too_large'
   | 'timeout'
   | 'network'
+  | 'worker'
   | 'parse';
 
 export interface PageSuccess {

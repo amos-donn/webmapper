@@ -1576,7 +1576,7 @@ function requestLive(raw, method, headers, body){
       liveWaiters[id]=function(result){
         if(done) return;
         if(result&&result.ok){
-          finish({ok:true,status:Number(result.status)||200,statusText:String(result.statusText||''),mime:String(result.mime||'application/octet-stream'),url:String(result.url||u),bodyBase64:String(result.bodyBase64||'')});
+          finish({ok:true,status:Number(result.status)||200,statusText:String(result.statusText||''),mime:String(result.mime||'application/octet-stream'),url:String(result.url||u),bodyBase64:String(result.bodyBase64||''),redirected:result.redirected===true,finalMethod:String(result.finalMethod||'')});
         } else {
           finish(null);
         }
@@ -1832,6 +1832,7 @@ var wmInternalFrameSet=false;
 var WM_FRAME_ATTRS='allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-presentation allow-orientation-lock allow-pointer-lock allow-downloads';
 function wmFrameReasonText(reason){
   var r=String(reason||'');
+  if(/^http-(?:401|403|407|419|429|451|503)$/.test(r)) return 'The frame site refused Webmapper\'s reader (HTTP '+r.slice(5)+'). Webmapper does not try to get around bot checks.';
   if(r.indexOf('http-')===0) return 'The frame site returned an error (HTTP '+r.slice(5)+').';
   if(r==='fetch-error'||r==='read-error') return 'Webmapper could not reach the frame site.';
   if(r==='timeout') return 'The frame took too long to load.';
@@ -2068,6 +2069,37 @@ document.addEventListener('click',function(e){
   }
   reportBlocked(target||raw,'GET','link');
 },true);
+function wmShowFormResult(target,status,reason){
+  try{
+    var old=document.getElementById('wm-form-result'); if(old) old.remove();
+    var host='the site'; try{host=new URL(target).hostname.replace(/^www\./,'');}catch(e){}
+    var wrap=document.createElement('div');
+    wrap.id='wm-form-result'; wrap.setAttribute('data-wm-form-result','true'); wrap.setAttribute('role','alert');
+    wrap.style.cssText='position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(247,248,250,0.95);color:#3c4048;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;';
+    var card=document.createElement('div');
+    card.style.cssText='max-width:460px;width:100%;box-sizing:border-box;padding:22px 24px;text-align:center;background:#fff;border:1px solid #dfe3e8;border-radius:10px;box-shadow:0 8px 28px rgba(30,40,55,0.12);';
+    var eyebrow=document.createElement('div'); eyebrow.textContent='WEBMAPPER · FORM';
+    eyebrow.style.cssText='font-size:10px;letter-spacing:0.08em;font-weight:700;color:#8a929c;margin-bottom:8px;';
+    var title=document.createElement('h2'); title.style.cssText='margin:0 0 8px;font-size:19px;line-height:1.25;color:#252b33;font-weight:650;';
+    var detail=document.createElement('p'); detail.style.cssText='margin:0 0 16px;font-size:13px;color:#525b66;';
+    var btn=document.createElement('button'); btn.type='button'; btn.textContent='Back to form';
+    btn.setAttribute('data-wm-form-result-close','true');
+    btn.style.cssText='appearance:none;border:1px solid #d5dbe2;background:#fff;color:#252b33;border-radius:7px;padding:7px 12px;font:600 13px system-ui,sans-serif;cursor:pointer;';
+    btn.onclick=function(){ try{wrap.remove();}catch(e){} };
+    if(reason==='send-failed'){
+      title.textContent='Webmapper could not send this form';
+      detail.textContent='Webmapper could not reach '+host+' to send the form. Check your connection and try again, or open the live page.';
+    } else if(status>=400){
+      title.textContent='The site refused the form';
+      detail.textContent='The site answered HTTP '+status+'. Your form was sent to '+host+', but the site did not accept it. Check the fields and try again.';
+    } else {
+      title.textContent='Form sent';
+      detail.textContent='Your form was sent to '+host+'. The site answered HTTP '+status+' and did not open a new page, so Webmapper stayed on the form.';
+    }
+    card.appendChild(eyebrow); card.appendChild(title); card.appendChild(detail); card.appendChild(btn); wrap.appendChild(card);
+    (document.body||document.documentElement).appendChild(wrap);
+  }catch(e){}
+}
 document.addEventListener('submit',function(e){
   e.preventDefault();
   if(scrollOnly||!WM_ADVANCED) return;
@@ -2089,9 +2121,13 @@ document.addEventListener('submit',function(e){
     }
     if(method!=='POST') method='POST';
     requestLive(target,method,{'content-type':'application/x-www-form-urlencoded'},params.toString()).then(function(live){
-      if(!live){ reportBlocked(target,method,'form'); return; }
+      if(!live){ reportBlocked(target,method,'form'); wmShowFormResult(target,0,'send-failed'); return; }
       var finalUrl=live.url||target;
-      try{parent.postMessage({source:'webmapper-snapshot-frame',type:'navigate',url:finalUrl,title:''},'*');}catch(err){}
+      if(live.redirected || finalUrl!==target){
+        try{parent.postMessage({source:'webmapper-snapshot-frame',type:'navigate',url:finalUrl,title:''},'*');}catch(err){}
+        return;
+      }
+      wmShowFormResult(finalUrl,Number(live.status)||200);
     });
   }catch(err){}
 },true);
@@ -2958,6 +2994,37 @@ if(document.readyState==='loading'){
 }
 window.addEventListener('load',function(){setTimeout(notifyReady,80);});
 setTimeout(notifyReady,2500);
+function wmHasVisibleContent(){
+  try{
+    if((document.body&&document.body.innerText||'').replace(/\s+/g,'').length>0) return true;
+    var els=document.querySelectorAll('canvas,img,svg,video,audio,iframe,object,embed,input,button,select,textarea');
+    for(var i=0;i<els.length;i++){
+      var r=els[i].getBoundingClientRect();
+      if(r.width>4&&r.height>4) return true;
+    }
+    var bg=document.body?getComputedStyle(document.body).backgroundImage:'';
+    if(bg&&bg!=='none'&&bg.indexOf('url(')>=0) return true;
+  }catch(e){ return true; }
+  return false;
+}
+var wmBlankHits=0;
+function wmCheckBlankPage(){
+  if(siteErrorSent) return;
+  try{
+    if(document.readyState==='loading') return;
+    if(wmHasVisibleContent()){ wmBlankHits=0; return; }
+    wmBlankHits++;
+    if(wmBlankHits<2) return;
+    siteErrorSent=true;
+    var liveFailed=(window.__wmBlocked&&window.__wmBlocked.length)||0;
+    var msg=liveFailed>0
+      ? 'Webmapper packed this page, but nothing showed inside the offline player. Some live requests failed, so the page may need a live service. Try again, use the static reader, or open the live page.'
+      : 'Webmapper packed this page, but nothing showed inside the offline player. The page may need a live service or a browser feature Webmapper does not have. Try again, use the static reader, or open the live page.';
+    try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:'This page did not start offline',message:msg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
+  }catch(e){}
+}
+setTimeout(wmCheckBlankPage,7000);
+setTimeout(wmCheckBlankPage,11000);
 })();</script>`;
 }
 
@@ -3047,6 +3114,9 @@ function syncFrameContext(parent: PackContext, child: PackContext): void {
 }
 
 function frameFailureReason(reason: string): string {
+  if (/^http-(?:401|403|407|419|429|451|503)$/.test(reason)) {
+    return `The frame site refused Webmapper's reader (HTTP ${reason.slice(5)}). Webmapper does not try to get around bot checks.`;
+  }
   if (/^http-/.test(reason)) return `The frame site returned an error (HTTP ${reason.slice(5)}).`;
   switch (reason) {
     case 'deferred':
@@ -4540,6 +4610,8 @@ export interface LiveApiProxyResult {
   url?: string;
   bodyBase64?: string;
   setCookies?: string[];
+  redirected?: boolean;
+  finalMethod?: string;
   error?: string;
 }
 
@@ -4626,6 +4698,7 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
   let currentMethod = method;
   let finalResponse: Response | null = null;
   const setCookies: string[] = [];
+  let redirected = false;
   for (let hop = 0; hop <= LIVE_API_MAX_REDIRECTS; hop += 1) {
     let response: Response;
     try {
@@ -4652,6 +4725,7 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
       if (!next) return { ok: false, error: 'invalid-redirect' };
       if (isTrackerUrl(next)) return { ok: false, error: 'tracker' };
       target = next;
+      redirected = true;
       if (
         response.status === 303 ||
         ((response.status === 301 || response.status === 302) && currentMethod === 'POST')
@@ -4696,6 +4770,8 @@ export async function fetchLiveApi(request: LiveApiProxyRequest): Promise<LiveAp
     mime,
     url: target,
     bodyBase64: toBase64(bytes),
+    redirected,
+    finalMethod: currentMethod,
     ...(setCookies.length > 0 ? { setCookies: setCookies.slice(0, 20) } : {}),
   };
 }

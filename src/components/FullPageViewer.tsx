@@ -30,6 +30,7 @@ const ERROR_HEADINGS: Record<SnapshotErrorCode, string> = {
   too_large: 'This page is too large to render',
   timeout: 'This page took too long',
   network: 'Webmapper could not reach this site',
+  worker: "Webmapper's Worker had a problem",
   parse: 'Webmapper could not read this page',
   unpackable: 'Webmapper could not render this page',
 };
@@ -44,6 +45,8 @@ const ERROR_FALLBACKS: Partial<Record<SnapshotErrorCode, string>> = {
   too_large: 'This page is too big for Webmapper to render. Open the live page in a new tab instead.',
   timeout: 'This page took too long to pack. Try again or open the live page in a new tab.',
   network: 'Webmapper could not reach this site. Check your connection and try again.',
+  worker:
+    'The Webmapper Worker had a problem with this page. This is not the site. Try again in a moment or open the live page.',
 };
 
 function readTime(iso: string): string {

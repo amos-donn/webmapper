@@ -19,6 +19,15 @@ export async function requestPage(url: string): Promise<PageResponse> {
     try {
       data = await response.json();
     } catch {
+      if (response.status >= 500) {
+        return {
+          ok: false,
+          code: 'worker',
+          message:
+            'The Webmapper Worker had a problem reading this page. This is not the site. Try again in a moment or open the live page.',
+          url,
+        };
+      }
       return {
         ok: false,
         code: 'network',
@@ -31,6 +40,15 @@ export async function requestPage(url: string): Promise<PageResponse> {
       return data as PageResponse;
     }
 
+    if (response.status >= 500) {
+      return {
+        ok: false,
+        code: 'worker',
+        message:
+          'The Webmapper Worker had a problem reading this page. This is not the site. Try again in a moment or open the live page.',
+        url,
+      };
+    }
     return {
       ok: false,
       code: 'network',

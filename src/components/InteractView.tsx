@@ -286,6 +286,8 @@ function errorHeading(code: SnapshotErrorCode): string {
       return 'This page took too long';
     case 'network':
       return 'Webmapper could not reach this site';
+    case 'worker':
+      return "Webmapper's Worker had a problem";
     case 'not_found':
       return 'This page was not found';
     case 'not_html':
@@ -310,6 +312,7 @@ function canUseReaderAfterError(code: SnapshotErrorCode): boolean {
     code === 'too_large' ||
     code === 'timeout' ||
     code === 'network' ||
+    code === 'worker' ||
     code === 'parse'
   );
 }
@@ -774,10 +777,18 @@ export function InteractView({
   useEffect(() => {
     if (phase !== 'player' || !snapshot || frameReady) return;
     const timer = window.setTimeout(() => {
-      setReaderNote(
-        'The packed page did not start inside the offline player. Showing the static full-page reader instead.',
-      );
-      setPhase('reader');
+      const errorUrl = snapshot.url || currentEntryRef.current?.url || '';
+      setLinks([]);
+      setLinksOpen(false);
+      setPackError({
+        code: 'unpackable',
+        heading: 'This page did not start offline',
+        message:
+          'Webmapper packed this page, but its scripts did not start inside the offline player. Try again, use the static reader, or open the live page.',
+        url: errorUrl,
+        runtime: true,
+      });
+      setPhase('error');
     }, PLAYER_START_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
   }, [phase, snapshot, frameReady, frameNonce]);
@@ -963,6 +974,8 @@ export function InteractView({
                 url?: string;
                 bodyBase64?: string;
                 setCookies?: string[];
+                redirected?: boolean;
+                finalMethod?: string;
               };
               if (result && Array.isArray(result.setCookies)) {
                 const nextJar = new Map(jar ?? []);
@@ -988,6 +1001,8 @@ export function InteractView({
                   mime: typeof result.mime === 'string' ? result.mime : 'application/octet-stream',
                   url: typeof result.url === 'string' ? result.url : rawUrl,
                   bodyBase64: typeof result.bodyBase64 === 'string' ? result.bodyBase64 : '',
+                  redirected: result.redirected === true,
+                  finalMethod: typeof result.finalMethod === 'string' ? result.finalMethod : '',
                 };
               }
             } finally {

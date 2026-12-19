@@ -63,6 +63,8 @@ function statusLabel(page: MappedPage): string {
       return 'Timed out';
     case 'network':
       return 'Unreachable';
+    case 'worker':
+      return 'Worker problem';
     default:
       return 'Not mapped';
   }

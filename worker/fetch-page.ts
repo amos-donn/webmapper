@@ -103,8 +103,9 @@ function decodeHtml(buffer: ArrayBuffer, contentType: string): string {
 
 function blockedMessage(status: number): string {
   if (status === 401) return 'This page needs a sign-in (HTTP 401), so Webmapper cannot read it.';
-  if (status === 403) return 'This site refused Webmapper\'s reader (HTTP 403). Some sites block automated readers or ask them to pass a browser check. Open the live page in your browser instead.';
-  if (status === 429) return 'This site is limiting automated readers right now (HTTP 429). Webmapper stopped instead of retrying. Try again later.';
+  if (status === 403) return 'This site refused Webmapper\'s reader (HTTP 403). Some sites block automated readers or ask them to pass a browser check. Webmapper does not try to get around bot checks. Open the live page in your browser instead.';
+  if (status === 419) return 'This site refused Webmapper\'s reader with a security page or an expired browser check (HTTP 419). Webmapper does not try to get around bot checks. Open the live page in your browser instead.';
+  if (status === 429) return 'This site is limiting automated readers right now (HTTP 429). Webmapper stopped instead of retrying. Try again later or open the live page.';
   if (status === 451) return 'This page is unavailable for legal reasons (HTTP 451). Webmapper cannot read it.';
   if (status === 503) return 'The site did not answer the reader right now (HTTP 503). It may be busy or blocking automated readers. Try again later or open the live page.';
   return `The site refused the request (HTTP ${status}). Try again later or open the live page.`;
@@ -369,7 +370,7 @@ export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Pro
     const status = response.status;
     const known = { finalUrl: canonicalUrlKey(current.href), status };
 
-    if (status === 401 || status === 403 || status === 407 || status === 429 || status === 451 || status === 503) {
+    if (status === 401 || status === 403 || status === 407 || status === 419 || status === 429 || status === 451 || status === 503) {
       await discardResponse(response);
       return fail('blocked', blockedMessage(status), requestedUrl, known);
     }
