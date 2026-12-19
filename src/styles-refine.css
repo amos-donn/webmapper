@@ -5126,3 +5126,38 @@ textarea {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* App Pack button disabled state and popup/redirect notice */
+.full-page-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: grayscale(1);
+}
+.interact-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 52px;
+  transform: translateX(-50%);
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(680px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #252b33;
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 1.35;
+  box-shadow: 0 8px 24px rgba(20, 28, 40, 0.22);
+}
+.interact-notice button {
+  appearance: none;
+  border: 0;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  border-radius: 5px;
+  padding: 4px 8px;
+  font: 600 11.5px system-ui, sans-serif;
+  cursor: pointer;
+}

@@ -31,7 +31,7 @@ const ADVANCED_MAX_MODULE_ASSETS = 140;
 const ADVANCED_MAX_DYNAMIC_SCRIPT_CHUNKS = 72;
 const ADVANCED_MAX_RUNTIME_ENDPOINTS = 48;
 const ADVANCED_MAX_RAW_BYTES = 56_000_000;
-const ADVANCED_ASSET_CAP = 460;
+const ADVANCED_ASSET_CAP = 280;
 const MAX_PACK_FRAMES = 8;
 const ADVANCED_MAX_PACK_FRAMES = 14;
 const MAX_PACK_FRAME_DEPTH = 3;
@@ -49,22 +49,22 @@ interface KindLimit {
 
 const KIND_LIMITS: Record<ResourceKind, KindLimit> = {
   css: { perFile: 1_200_000, total: 3_000_000, maxFetches: 24 },
-  js: { perFile: 8_000_000, total: 14_000_000, maxFetches: 55 },
-  data: { perFile: 3_000_000, total: 5_000_000, maxFetches: 32 },
-  image: { perFile: 6_000_000, total: 24_000_000, maxFetches: 90 },
-  font: { perFile: 1_200_000, total: 3_000_000, maxFetches: 18 },
+  js: { perFile: 8_000_000, total: 12_000_000, maxFetches: 55 },
+  data: { perFile: 3_000_000, total: 4_000_000, maxFetches: 32 },
+  image: { perFile: 6_000_000, total: 18_000_000, maxFetches: 90 },
+  font: { perFile: 1_200_000, total: 2_500_000, maxFetches: 18 },
   icon: { perFile: 300_000, total: 600_000, maxFetches: 4 },
-  media: { perFile: 5_000_000, total: 6_000_000, maxFetches: 6 },
+  media: { perFile: 5_000_000, total: 4_000_000, maxFetches: 6 },
 };
 
 const ADVANCED_KIND_LIMITS: Record<ResourceKind, KindLimit> = {
-  css: { perFile: 2_000_000, total: 5_000_000, maxFetches: 36 },
-  js: { perFile: 10_000_000, total: 24_000_000, maxFetches: 110 },
-  data: { perFile: 12_000_000, total: 18_000_000, maxFetches: 96 },
-  image: { perFile: 9_000_000, total: 36_000_000, maxFetches: 150 },
-  font: { perFile: 3_000_000, total: 8_000_000, maxFetches: 28 },
-  icon: { perFile: 600_000, total: 1_200_000, maxFetches: 10 },
-  media: { perFile: 14_000_000, total: 44_000_000, maxFetches: 60 },
+  css: { perFile: 2_000_000, total: 4_000_000, maxFetches: 36 },
+  js: { perFile: 10_000_000, total: 18_000_000, maxFetches: 110 },
+  data: { perFile: 12_000_000, total: 10_000_000, maxFetches: 96 },
+  image: { perFile: 9_000_000, total: 22_000_000, maxFetches: 150 },
+  font: { perFile: 3_000_000, total: 5_000_000, maxFetches: 28 },
+  icon: { perFile: 600_000, total: 800_000, maxFetches: 10 },
+  media: { perFile: 14_000_000, total: 16_000_000, maxFetches: 60 },
 };
 
 const TRACKER_RE =
@@ -1372,6 +1372,28 @@ var WM_SCRIPTS=${scriptsJson};
 var WM_WORKERS=${workersJson};
 var WM_PENDING=(window.__wmPending&&typeof window.__wmPending==='object')?window.__wmPending:{};
 var WM_PENDING_CSS={};
+try{
+  var wmDocOpen=document.open.bind(document),wmDocWrite=document.write.bind(document),wmDocWriteln=document.writeln.bind(document);
+  document.open=function(){ if(document.readyState==='loading') return wmDocOpen.apply(document,arguments); reportBlocked(String(PAGE_URL||''),'GET','document-open'); return document; };
+  document.write=function(){ if(document.readyState==='loading') return wmDocWrite.apply(document,arguments); reportBlocked(String(PAGE_URL||''),'GET','document-write'); };
+  document.writeln=function(){ if(document.readyState==='loading') return wmDocWriteln.apply(document,arguments); reportBlocked(String(PAGE_URL||''),'GET','document-write'); };
+}catch(e){}
+var wmSawDomReady=false;
+try{document.addEventListener('DOMContentLoaded',function(){wmSawDomReady=true;});}catch(e){}
+var wmDclTries=0;
+var wmEnsureDomReady=function(){
+  wmDclTries++;
+  try{
+    if(!wmSawDomReady && document.readyState!=='loading'){
+      wmSawDomReady=true;
+      document.dispatchEvent(new Event('DOMContentLoaded',{bubbles:true}));
+      try{window.dispatchEvent(new Event('load'));}catch(e){}
+      return;
+    }
+  }catch(e){}
+  if(wmDclTries<24) setTimeout(wmEnsureDomReady,250);
+};
+setTimeout(wmEnsureDomReady,250);
 function resolvePendingValue(value){
   if(typeof value!=='string') return value;
   if(value.indexOf('data:,wm-pending-')===0) value=value.slice(6);
@@ -2027,7 +2049,48 @@ try{
   setTimeout(function(){wmScanFrames(document);},900);
 }catch(e){}
 try{navigator.sendBeacon=function(url){reportBlocked(absoluteUrl(url)||url,'POST','beacon');return true;};}catch(e){}
-try{window.open=function(url){reportBlocked(absoluteUrl(url)||url,'GET','popup');return null;};}catch(e){}
+try{
+  var wmHandleRedirect=function(raw,transport){
+    var target=absoluteUrl(raw);
+    if(target&&/^https?:/i.test(target)&&target!==String(PAGE_URL||'').split('#')[0]){
+      try{parent.postMessage({source:'webmapper-snapshot-frame',type:'navigate',url:target,title:'',redirect:true},'*');}catch(e){}
+      return true;
+    }
+    reportBlocked(target||String(raw||''),'GET',transport||'redirect');
+    try{parent.postMessage({source:'webmapper-snapshot-frame',type:'popup-blocked',url:String(raw||''),reason:transport||'redirect'},'*');}catch(e){}
+    return false;
+  };
+  window.open=function(url){
+    var raw=url==null?'':String(url);
+    var target=absoluteUrl(raw);
+    if(target&&/^https?:/i.test(target)){
+      try{parent.postMessage({source:'webmapper-snapshot-frame',type:'navigate',url:target,title:'',popup:true},'*');}catch(e){}
+      return null;
+    }
+    reportBlocked(raw||'about:blank','GET','popup');
+    try{parent.postMessage({source:'webmapper-snapshot-frame',type:'popup-blocked',url:raw,reason:'popup'},'*');}catch(e){}
+    return null;
+  };
+  try{
+    Location.prototype.assign=function(u){ wmHandleRedirect(u,'location'); };
+    Location.prototype.replace=function(u){ wmHandleRedirect(u,'location'); };
+  }catch(e){}
+  var wmScanMetaRefresh=function(){
+    try{
+      var metas=document.querySelectorAll('meta[http-equiv]');
+      for(var i=0;i<metas.length;i++){
+        var m=metas[i];
+        if(String(m.getAttribute('http-equiv')||'').toLowerCase()!=='refresh') continue;
+        var c=String(m.getAttribute('content')||'');
+        var mm=c.match(/url\s*=\s*['"]?([^'";]+)/i);
+        if(mm&&mm[1]) wmHandleRedirect(mm[1].trim(),'meta-refresh');
+        m.remove();
+      }
+    }catch(e){}
+  };
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',wmScanMetaRefresh); else wmScanMetaRefresh();
+  setTimeout(wmScanMetaRefresh,300);
+}catch(e){}
 try{
   if(navigator.serviceWorker&&navigator.serviceWorker.register){navigator.serviceWorker.register=function(){return Promise.reject(new Error('Offline snapshot'));};}
 }catch(e){}
@@ -2885,7 +2948,8 @@ function wmRelayChildMessage(win,d){
     var t=d.type;
     if(t==='missing-asset'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'missing-asset',url:d.url,kind:d.kind}); return; }
     if(t==='site-error'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'site-error',code:d.code,heading:d.heading,message:d.message,url:d.url}); return; }
-    if(t==='navigate'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'navigate',url:d.url,title:d.title}); return; }
+    if(t==='navigate'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'navigate',url:d.url,title:d.title,popup:d.popup===true,redirect:d.redirect===true}); return; }
+    if(t==='popup-blocked'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'popup-blocked',url:d.url,reason:d.reason}); return; }
     if(t==='blocked'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'blocked',url:d.url,method:d.method,transport:d.transport}); return; }
     if(t!=='frame-request'&&t!=='capture-request'&&t!=='live-request') return;
     if(WM_RELAY_SEQ>=200) return;
@@ -3072,6 +3136,23 @@ function wmCheckStuckLoader(){
 }
 setTimeout(wmCheckStuckLoader,18000);
 setTimeout(wmCheckStuckLoader,23000);
+var wmBootHits=0;
+function wmCheckStuckBoot(){
+  if(siteErrorSent) return;
+  try{
+    if(document.readyState==='loading') return;
+    var text=(document.body&&document.body.innerText||'').replace(/\s+/g,' ').trim();
+    if(!text||text.length>140||!/\b(loading|descending|starting|initializing|preparing|please wait)\b/i.test(text)){ wmBootHits=0; return; }
+    if(document.querySelector('button,input,a[href],select,textarea')){ wmBootHits=0; return; }
+    wmBootHits++;
+    if(wmBootHits<2) return;
+    siteErrorSent=true;
+    var bootMsg='Webmapper packed this page, but its app did not start inside the offline player. It may need a live service or a browser feature Webmapper does not have. Try again, or open the live page.';
+    try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:'This page did not start offline',message:bootMsg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
+  }catch(e){}
+}
+setTimeout(wmCheckStuckBoot,10000);
+setTimeout(wmCheckStuckBoot,14000);
 })();</script>`;
 }
 
@@ -3530,7 +3611,7 @@ async function packHtml(
     styleTasks.push({ el: styleEl, cssBase: baseUrl.href });
   }
 
-  await mapLimit(styleTasks, 6, async (task) => {
+  await mapLimit(styleTasks, 8, async (task) => {
     const href = task.el.getAttribute('data-wm-href');
     if (href) {
       const res = await fetchResource(ctx, href, 'css');
@@ -3550,7 +3631,7 @@ async function packHtml(
     if (!href) ctx.stats.styleBlocks += 1;
   });
 
-  await mapLimit([...doc.querySelectorAll('[style]')], 6, async (el) => {
+  await mapLimit([...doc.querySelectorAll('[style]')], 8, async (el) => {
     const raw = el.getAttribute('style') ?? '';
     if (!raw) return;
     const processed = await collectCss(ctx, raw, baseUrl.href, 0, new Set<string>());
@@ -3563,7 +3644,7 @@ async function packHtml(
   const modulePreloads = preloadTasks
     .filter((task) => task.kind === 'module' && task.url && !isTrackerUrl(task.url))
     .slice(0, MAX_MODULE_PRELOADS);
-  await mapLimit(modulePreloads, 4, async (task) => {
+  await mapLimit(modulePreloads, 6, async (task) => {
     if (task.url) await collectModule(ctx, task.url, 0);
   });
   for (const task of preloadTasks) {
@@ -3684,6 +3765,23 @@ async function packHtml(
         inlinedClassicUrls.add(url);
         if (res.finalUrl) inlinedClassicUrls.add(res.finalUrl);
         inlinedClassicLengths.add(res.text.length);
+        // Inline scripts have an empty document.currentScript.src. Bundlers
+        // such as Turbopack read that URL to find their chunk path and throw
+        // "chunk path empty" when it is missing. Give the inlined script a
+        // fake currentScript that carries its original URL.
+        let inlineCode = res.text;
+        if (inlineCode.includes('currentScript')) {
+          const scriptUrl = res.finalUrl || url;
+          let scriptAttr = scriptUrl;
+          try {
+            const parsedScript = new URL(scriptUrl);
+            scriptAttr = `${parsedScript.pathname}${parsedScript.search}`;
+          } catch {
+            // Keep the raw URL if parsing fails.
+          }
+          const fakeCurrent = `({src:${JSON.stringify(scriptUrl)},getAttribute:function(n){return String(n).toLowerCase()==='src'?${JSON.stringify(scriptAttr)}:null},dataset:{},tagName:'SCRIPT'})`;
+          inlineCode = inlineCode.replace(/document\s*(?:\?\.|\.)\s*currentScript\b/g, fakeCurrent);
+        }
         const wasDeferred = script.hasAttribute('defer') || script.hasAttribute('async');
         script.removeAttribute('src');
         script.removeAttribute('integrity');
@@ -3692,7 +3790,7 @@ async function packHtml(
         script.removeAttribute('defer');
         script.removeAttribute('charset');
         script.removeAttribute('fetchpriority');
-        script.set_content(escapeScriptText(res.text));
+        script.set_content(escapeScriptText(inlineCode));
         if (wasDeferred) {
           script.remove();
           deferredScripts.push(script);
@@ -3766,7 +3864,7 @@ async function packHtml(
   // maps after boot. Fetch the chunks so the runtime can serve them as data
   // script URLs while the live network stays blocked.
   const dynamicChunks = collectDynamicScriptChunkUrls(ctx, scriptSources);
-  await mapLimit(dynamicChunks.scripts, 6, async (chunkUrl) => {
+  await mapLimit(dynamicChunks.scripts, 8, async (chunkUrl) => {
     if (inlinedClassicUrls.has(chunkUrl)) return;
     const res = await fetchResource(ctx, chunkUrl, 'js');
     if (res.ok && res.text !== undefined) {
@@ -3780,7 +3878,7 @@ async function packHtml(
       ctx.pendingAssets.push({ token, url: chunkUrl, kind: 'js' });
     }
   });
-  await mapLimit(dynamicChunks.styles, 4, async (cssUrl) => {
+  await mapLimit(dynamicChunks.styles, 6, async (cssUrl) => {
     const res = await fetchResource(ctx, cssUrl, 'css');
     if (res.ok && res.text !== undefined) {
       const css = await collectCss(ctx, res.text, res.finalUrl || cssUrl);
@@ -3804,7 +3902,7 @@ async function packHtml(
   // Runtime data: serve captured GET responses from the fetch/XHR shim.
   const maxRuntimeEndpoints = ctx.advanced ? ADVANCED_MAX_RUNTIME_ENDPOINTS : MAX_RUNTIME_ENDPOINTS;
   const endpoints = [...runtimeCandidates.values()].slice(0, maxRuntimeEndpoints);
-  const endpointResults = await mapLimit(endpoints, 5, async (candidate) => {
+  const endpointResults = await mapLimit(endpoints, 8, async (candidate) => {
     if (candidate.method !== 'GET') return { candidate, entry: null as RuntimeEntry | null, fetched: false };
     const existing = ctx.anyByUrl.get(candidate.url);
     if (existing?.ok) {
@@ -4004,7 +4102,7 @@ async function packHtml(
     const bi = assetOrder.indexOf(b[1]);
     return (ai < 0 ? 9 : ai) - (bi < 0 ? 9 : bi);
   });
-  const assetCap = ctx.advanced ? ADVANCED_ASSET_CAP : 320;
+  const assetCap = ctx.advanced ? ADVANCED_ASSET_CAP : 220;
   if (orderedAssets.length > assetCap) {
     orderedAssets.length = assetCap;
     addNote(ctx, 'Some extra images or fonts were left out to keep this page light.');
@@ -4339,7 +4437,7 @@ function collectStageProgress(ctx: PackContext): PackProgress[] {
 
 const INITIAL_RUN_FETCH_LIMIT = 18;
 const CONTINUE_RUN_FETCH_LIMIT = 24;
-const MAX_PENDING_ASSETS_PER_CALL = 16;
+const MAX_PENDING_ASSETS_PER_CALL = 24;
 
 function rebuildResourceCache(resources: SnapshotCachedResource[]): Map<string, Promise<ResourceResult>> {
   const cache = new Map<string, Promise<ResourceResult>>();
@@ -4865,7 +4963,7 @@ export async function fetchPendingAssets(
 ): Promise<PendingAssetFetchResult[]> {
   const batch = items.slice(0, MAX_PENDING_ASSETS_PER_CALL);
   const referer = resolveHttp(pageUrl, 'https://example.com/') ?? '';
-  const results = await mapLimit(batch, 4, async (item): Promise<PendingAssetFetchResult> => {
+  const results = await mapLimit(batch, 8, async (item): Promise<PendingAssetFetchResult> => {
     const rawUrl = typeof item.url === 'string' ? item.url.trim() : '';
     if (!rawUrl || rawUrl.length > 2048) return { url: rawUrl, error: 'invalid' };
     const resolved = resolveHttp(rawUrl, pageUrl);

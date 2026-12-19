@@ -184,12 +184,12 @@ function InteractLoadingScreen({
   const heading = starting
     ? 'Starting the packed page'
     : packMode === 'advanced'
-      ? 'Packing the game pack'
+      ? 'Packing the App Pack'
       : 'Packing an offline snapshot';
   const lead = starting
     ? 'The offline player is opening your packed copy with live network access blocked.'
     : packMode === 'advanced'
-      ? 'Webmapper is packing the page and its game files: scripts, code chunks, JSON, sounds, workers, WASM, fonts and images. Missing runtime files are captured while the app runs.'
+      ? 'Webmapper is packing the page and its app files: scripts, code chunks, JSON, sounds, workers, WASM, fonts and images. Missing runtime files are captured while the app runs.'
       : 'Webmapper is downloading the HTML, stylesheets, scripts, images, fonts and runtime data this page needs. The player runs that copy with live network access blocked.';
   return (
     <div
@@ -475,6 +475,7 @@ export function InteractView({
   const loadingUiShownRef = useRef(false);
   const percentFloorRef = useRef(0);
   const [blocked, setBlocked] = useState<BlockedAttempt[]>([]);
+  const [actionNotice, setActionNotice] = useState('');
   const [mode, setMode] = useState<InteractMode>('interactive');
   const [linksOpen, setLinksOpen] = useState(false);
   const [links, setLinks] = useState<OutboundLink[]>([]);
@@ -493,6 +494,12 @@ export function InteractView({
     },
     [],
   );
+
+  useEffect(() => {
+    if (!actionNotice) return;
+    const timer = window.setTimeout(() => setActionNotice(''), 9000);
+    return () => window.clearTimeout(timer);
+  }, [actionNotice]);
 
   const currentEntry = entries[historyIndex] ?? null;
   const currentEntryRef = useRef<NavEntry | null>(currentEntry);
@@ -1173,7 +1180,25 @@ export function InteractView({
         const linkUrl = typeof data.url === 'string' ? data.url : '';
         if (!linkUrl) return;
         const linkTitle = typeof data.title === 'string' ? data.title : '';
+        const normalized = normalizeInputUrl(linkUrl);
+        if (!normalized) {
+          setActionNotice('Webmapper could not open that popup or redirect because its address is not supported.');
+          return;
+        }
+        if (data.popup === true) {
+          let host = linkUrl;
+          try {
+            host = new URL(normalized).hostname.replace(/^www\./, '');
+          } catch {
+            // Keep the raw address in the notice.
+          }
+          setActionNotice(`Opening ${host} in Webmapper. Use Back to return to this page.`);
+        }
         navigate(linkUrl, linkTitle, { reload: data.reload === true });
+        return;
+      }
+      if (data.type === 'popup-blocked') {
+        setActionNotice('Webmapper could not handle this popup or redirect. Use Links or open the live page to continue.');
         return;
       }
       if (data.type === 'links') {
@@ -1273,6 +1298,8 @@ export function InteractView({
   }, []);
 
   const handleTogglePackMode = useCallback(() => {
+    const activeMode = snapshotRef.current?.packMode ?? packModeRef.current;
+    if (activeMode === 'advanced') return;
     const next: PackMode = packModeRef.current === 'advanced' ? 'standard' : 'advanced';
     packModeRef.current = next;
     setPackMode(next);
@@ -1283,6 +1310,8 @@ export function InteractView({
     }
   }, [loadEntry]);
 
+  const activePackMode = snapshot?.packMode ?? packMode;
+  const appPackActive = activePackMode === 'advanced';
   const loadingSteps = useMemo(() => buildLoadingSteps(progress, packMode), [progress, packMode]);
   const rawProgressPercent = useMemo(() => loadingPercent(progress), [progress]);
   const progressPercent = Math.max(percentFloorRef.current, rawProgressPercent);
@@ -1380,10 +1409,10 @@ export function InteractView({
                       setPackMode('advanced');
                     }}
                     data-interact-pack-mode-option="advanced"
-                    title="Games and apps: packs extra scripts, sounds, JSON, workers, WASM and captures missing files while the app runs"
+                    title="App Pack: packs extra scripts, sounds, JSON, workers, WASM and captures missing files while the app runs"
                   >
                     <Icon name="play" size={11} />
-                    <span>Games &amp; apps</span>
+                    <span>App Pack</span>
                   </button>
                   <button
                     type="button"
@@ -1403,7 +1432,7 @@ export function InteractView({
               </div>
               <p className="interact-pack-note">
                 {packMode === 'advanced'
-                  ? 'Advanced mode captures late scripts, chunks, JSON, sounds, workers, WASM, fonts and images. Missing files are fetched through Webmapper, and missing fetch/XHR calls use Webmapper\'s Worker while online. Embedded frames are packed through Webmapper.'
+                  ? 'App Pack mode captures late scripts, chunks, JSON, sounds, workers, WASM, fonts and images. Missing files are fetched through Webmapper, and missing fetch/XHR calls use Webmapper\'s Worker while online. Embedded frames are packed through Webmapper.'
                   : 'Standard mode packs the page shell, styles, scripts and common assets. Embedded frames are packed through Webmapper too.'}
               </p>
               <form className="interact-start-form" onSubmit={handleStartSubmit} noValidate>
@@ -1504,6 +1533,14 @@ export function InteractView({
         aria-label={`Interact: ${shownTitle}`}
         data-interact-panel="true"
       >
+        {actionNotice ? (
+          <div className="interact-notice" role="status" data-interact-notice="true">
+            <span>{actionNotice}</span>
+            <button type="button" onClick={() => setActionNotice('')} aria-label="Dismiss message">
+              Dismiss
+            </button>
+          </div>
+        ) : null}
         <header className="full-page-head interact-head">
           <div className="full-page-titles">
             <span className="eyebrow">Interact · offline snapshot</span>
@@ -1553,15 +1590,18 @@ export function InteractView({
                 </button>
                 <button
                   type="button"
-                  className={`full-page-action interact-pack-toggle${(snapshot?.packMode ?? packMode) === 'advanced' ? ' is-active' : ''}`}
+                  className={`full-page-action interact-pack-toggle${appPackActive ? ' is-active' : ''}`}
                   onClick={handleTogglePackMode}
-                  aria-pressed={(snapshot?.packMode ?? packMode) === 'advanced'}
-                  data-interact-pack-mode={snapshot?.packMode ?? packMode}
+                  disabled={appPackActive}
+                  aria-disabled={appPackActive}
+                  aria-pressed={appPackActive}
+                  data-interact-pack-mode={activePackMode}
                   data-interact-pack-toggle="true"
-                  title="Switch pack mode and pack this page again"
+                  data-interact-pack-disabled={appPackActive ? 'true' : 'false'}
+                  title={appPackActive ? 'This page is already packed as an App Pack' : 'Pack this page as an App Pack'}
                 >
                   <Icon name="globe" size={13} />
-                  <span>{(snapshot?.packMode ?? packMode) === 'advanced' ? 'Game pack' : 'Standard pack'}</span>
+                  <span>App Pack</span>
                 </button>
                 <button
                   type="button"
@@ -1874,7 +1914,7 @@ export function InteractView({
                   {snapshot.packMode === 'advanced' || packMode === 'advanced'
                     ? capturedCount > 0
                       ? `${formatNumber(capturedCount)} runtime ${capturedCount === 1 ? 'file' : 'files'} captured`
-                      : 'Game pack · runtime capture on'
+                      : 'App Pack · runtime capture on'
                     : 'Standard pack'}
                 </span>
               </span>

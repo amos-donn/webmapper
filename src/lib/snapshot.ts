@@ -35,16 +35,15 @@ type SnapshotApiResult = SnapshotResponse | PendingPack;
 
 const memorySnapshots = new Map<string, CachedSnapshot>();
 const inflight = new Map<string, Promise<SnapshotResponse>>();
-const ASSET_BATCH_CONCURRENCY = 6;
+const ASSET_BATCH_CONCURRENCY = 8;
 
-// Keep each fetch-assets call small so one Worker call stays inside the free
-// plan CPU and memory limits. Several images or fonts fit in one call; data
-// and script files go alone.
+// Keep each fetch-assets call inside the free plan CPU and memory limits, but
+// group more images/scripts per call to cut round trips on heavy pages.
 function assetBatchLimit(kind: string): number {
   if (kind === 'data') return 1;
-  if (kind === 'css' || kind === 'js') return 4;
-  if (kind === 'image') return 6;
-  return 4;
+  if (kind === 'css' || kind === 'js') return 6;
+  if (kind === 'image') return 12;
+  return 8;
 }
 const SNAPSHOT_MEMORY_TTL_MS = 5 * 60 * 1000;
 
@@ -441,8 +440,14 @@ async function hydratePendingAssets(
   if (!assets || assets.length === 0) return snapshot;
   // Media files are not downloaded up front. They are large and are not
   // needed to open the page; skipping them keeps the pack fast and reliable.
-  const wanted = assets.filter((asset) => asset.kind !== 'media');
+  // Cap the number and total payload of extra assets too: huge galleries or
+  // video sites otherwise add tens of megabytes and many round trips.
+  const allWanted = assets.filter((asset) => asset.kind !== 'media');
+  const maxAssets = snapshot.packMode === 'advanced' ? 260 : 180;
+  const wanted = allWanted.slice(0, maxAssets);
   const total = wanted.length;
+  const payloadBudget = snapshot.packMode === 'advanced' ? 34_000_000 : 14_000_000;
+  let acceptedChars = 0;
   let processed = 0;
   if (total > 0) onProgress?.({ stage: 'assets', done: 0, total });
   const dataByUrl = new Map<string, string>();
@@ -484,11 +489,18 @@ async function hydratePendingAssets(
     const fresh: Array<{ url: string; dataUrl: string }> = [];
     for (const map of maps) {
       for (const [url, dataUrl] of map) {
+        if (acceptedChars + dataUrl.length > payloadBudget) continue;
+        acceptedChars += dataUrl.length;
         dataByUrl.set(url, dataUrl);
         fresh.push({ url, dataUrl });
       }
     }
     writeCachedAssets(db, fresh);
+    if (acceptedChars >= payloadBudget) {
+      processed = total;
+      onProgress?.({ stage: 'assets', done: processed, total });
+      break;
+    }
   }
   try {
     db?.close();
