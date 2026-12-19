@@ -390,7 +390,23 @@ function withAssetCache(response: Response, url: URL): Response {
   return wrapped;
 }
 
+function frameShellResponse(): Response {
+  return new Response(FRAME_SHELL_HTML, {
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store, no-transform',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
 async function serveAsset(request: Request, env: Env, url: URL): Promise<Response> {
+  const frameDest = (request.headers.get('sec-fetch-dest') ?? '').toLowerCase();
+  if (request.method === 'GET' && (frameDest === 'iframe' || frameDest === 'frame')) {
+    // A snapshot frame can reload its clean page path after the shell removed
+    // the internal query marker. Serve the shell again so the host can re-init.
+    return frameShellResponse();
+  }
   const assets = env.ASSETS;
   if (!assets) {
     return new Response('Webmapper API. The app is served from GitHub Pages.', {
@@ -896,13 +912,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     // Snapshot frame shells can use paths like /api/fs.html from the source
     // page. Serve them before the /api/ catch-all so those pages can start.
     if (request.method === 'GET' && url.searchParams.has('__wm_frame')) {
-      return new Response(FRAME_SHELL_HTML, {
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store, no-transform',
-          'X-Content-Type-Options': 'nosniff',
-        },
-      });
+      return frameShellResponse();
     }
 
     if (url.pathname.startsWith('/api/')) {

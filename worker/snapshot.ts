@@ -1733,6 +1733,8 @@ function reportBlocked(url, method, transport){
   var item={url:String(url||''),method:String(method||'GET'),transport:transport};
   if(blocked.length<40) blocked.push(item);
   window.__wmBlocked=blocked;
+  window.__wmCspBlocked=false;
+  try{document.addEventListener('securitypolicyviolation',function(ev){if(ev&&ev.violatedDirective&&ev.violatedDirective.indexOf('script-src')===0){window.__wmCspBlocked=true;}});}catch(e){}
   if(blockedSent<20){
     blockedSent++;
     try{parent.postMessage({source:'webmapper-snapshot-frame',type:'blocked',url:item.url,method:item.method,transport:transport},'*');}catch(e){}
@@ -3235,16 +3237,19 @@ function checkSiteError(){
     var visible=normTxt(txt);
     var scopeTxt=(title+' '+hTxt+' '+metaTxt).trim();
     var statusCode=/(^|[^0-9])(4[0-9][0-9]|5[0-9][0-9])([^0-9]|$)/.test(scopeTxt);
-    if(visible.length>1&&visible.length<=3000&&(statusCode||errRe.test(scopeTxt||title||hTxt))&&errRe.test(visible)&&(statusCode||errRe.test(title+' '+hTxt))){
+    var strongBody=/can't use this link|failed to fetch dynamically|failed to load dynamically|mapsv10/i.test(visible);
+    if(visible.length>1&&visible.length<=3000&&(statusCode||strongBody||errRe.test(scopeTxt||title||hTxt))&&(errRe.test(visible)||strongBody)&&(statusCode||strongBody||errRe.test(title+' '+hTxt))){
       var lowHay=(title+' '+hTxt+' '+metaTxt+' '+visible.slice(0,700)).toLowerCase();
       var reason=normTxt(hTxt||title||visible).slice(0,120).replace(/[. ]+$/,'');
+      var mapError=strongBody||/bing\.com\/maps/i.test(String(PAGE_URL||'')+' '+location.href)||/mapsv10/i.test(visible);
       var errMsg;
-      if(/rate[- ]?limit|too many requests|(^|[^0-9])429([^0-9]|$)/.test(lowHay)) errMsg='This site refused the request because it is limiting automated readers: "'+reason+'". Webmapper stopped instead of showing the source site error page. Try again later or open the live page.';
+      if(mapError) errMsg='This map could not load offline. It needs its live map service and script files that Webmapper cannot pack. Webmapper stopped instead of showing the source site error text. Open the live map in your browser instead.';
+      else if(/rate[- ]?limit|too many requests|(^|[^0-9])429([^0-9]|$)/.test(lowHay)) errMsg='This site refused the request because it is limiting automated readers: "'+reason+'". Webmapper stopped instead of showing the source site error page. Try again later or open the live page.';
       else if(/maintenance|be right back|scheduled|temporarily down|is down|downtime/.test(lowHay)) errMsg='This site is down for maintenance: "'+reason+'". Webmapper stopped instead of showing the source site error page. Try again later or open the live page.';
       else if(/not found|does not exist|no longer exists|could ?n[o']?t be found|could not find|(^|[^0-9])4(04|10)([^0-9]|$)/.test(lowHay)) errMsg='This site could not find this page: "'+reason+'". Webmapper stopped instead of showing the source site error page. Open the live page in your browser instead.';
       else errMsg='This site failed to load the page: "'+reason+'". Webmapper stopped instead of showing the source site error page. Try again later or open the live page.';
       siteErrorSent=true;
-      try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:'This site returned an error page',message:errMsg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
+      try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:mapError?'This map could not load offline':'This site returned an error page',message:errMsg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
       return true;
     }
   }catch(e){}
@@ -3293,14 +3298,16 @@ function wmCheckBlankPage(){
     if(wmBlankHits<2) return;
     siteErrorSent=true;
     var liveFailed=(window.__wmBlocked&&window.__wmBlocked.length)||0;
-    var msg=liveFailed>0
+    var msg=window.__wmCspBlocked
+      ? 'Webmapper packed this page, but some of its script files could not run offline. The page needs scripts that Webmapper could not pack. Try again, or open the live page.'
+      : liveFailed>0
       ? 'Webmapper packed this page, but nothing showed inside the offline player. Some live requests failed, so the page may need a live service. Try again, use the static reader, or open the live page.'
       : 'Webmapper packed this page, but nothing showed inside the offline player. The page may need a live service or a browser feature Webmapper does not have. Try again, use the static reader, or open the live page.';
     try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:'This page did not start offline',message:msg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
   }catch(e){}
 }
-setTimeout(wmCheckBlankPage,7000);
-setTimeout(wmCheckBlankPage,11000);
+setTimeout(wmCheckBlankPage,5000);
+setTimeout(wmCheckBlankPage,9000);
 var wmLoaderHits=0;
 function wmHasStuckCanvasLoader(){
   try{
@@ -4722,7 +4729,7 @@ export async function startSnapshotPack(
       ),
     };
   }
-  const sourceError = detectSourceErrorPage(page.sourceHtml);
+  const sourceError = detectSourceErrorPage(page.sourceHtml, page.url || requestedUrl);
   if (sourceError) {
     return {
       status: 'done',
@@ -4768,7 +4775,7 @@ interface SourceErrorPage {
   message: string;
 }
 
-const ERROR_WORDING = /(?:invalid (?:[a-z0-9-]+ ){0,3}(?:request|embed|url|link|page|session|token|response)|bad request|something went wrong|went wrong|temporary trouble|having (?:some )?trouble|technical (?:trouble|difficulties|problems?)|maintenance|under maintenance|down for maintenance|scheduled maintenance|rate[- ]?limit(?:ed|ing)?|too many requests|service unavailable|temporarily unavailable|currently unavailable|not available right now|page not found|group not found|not found|could ?n[o']?t be found|could not find|can't find|does not exist|doesn't exist|no longer exists|access denied|permission denied|forbidden|bad gateway|gateway time-?out|server error|internal error|failed to load|unable to load|try again(?: later)?|retry later|retry|oops|be right back|temporarily down|is down|offline|unexpected error|error)/i;
+const ERROR_WORDING = /(?:invalid (?:[a-z0-9-]+ ){0,3}(?:request|embed|url|link|page|session|token|response)|bad request|something went wrong|went wrong|temporary trouble|having (?:some )?trouble|technical (?:trouble|difficulties|problems?)|maintenance|under maintenance|down for maintenance|scheduled maintenance|rate[- ]?limit(?:ed|ing)?|too many requests|service unavailable|temporarily unavailable|currently unavailable|not available right now|page not found|group not found|not found|could ?n[o']?t be found|could not find|can't find|does not exist|doesn't exist|no longer exists|access denied|permission denied|forbidden|bad gateway|gateway time-?out|server error|internal error|failed to load|failed to fetch dynamically|failed to load dynamically|can't use this link|mapsv10|unable to load|try again(?: later)?|retry later|retry|oops|be right back|temporarily down|is down|offline|unexpected error|error)/i;
 
 /**
  * Detect a short page that is really the source site's own error, maintenance
@@ -4777,7 +4784,7 @@ const ERROR_WORDING = /(?:invalid (?:[a-z0-9-]+ ){0,3}(?:request|embed|url|link|
  * must carry error wording that the body supports. Normal pages that mention
  * an error word in one place do not match.
  */
-export function detectSourceErrorPage(html: string): SourceErrorPage | null {
+export function detectSourceErrorPage(html: string, pageUrl = ''): SourceErrorPage | null {
   if (!html || html.length > 1_500_000) return null;
   const titleMatch = html.match(/<title[^>]*>([\s\S]{0,220}?)<\/title>/i);
   const title = titleMatch ? decodeSourceEntities(titleMatch[1].replace(/<[^>]+>/g, ' ')) : '';
@@ -4794,6 +4801,14 @@ export function detectSourceErrorPage(html: string): SourceErrorPage | null {
   if (!scope) return null;
 
   const statusMatch = scope.match(/\b(?:4\d\d|5\d\d)\b/);
+  const strongBody = /can't use this link|failed to fetch dynamically|failed to load dynamically|mapsv10/i.test(text);
+  if (strongBody || /bing\.com\/maps/i.test(pageUrl)) {
+    return {
+      reason: 'map could not load',
+      message:
+        'This map could not load offline. It needs its live map service and script files that Webmapper cannot pack. Webmapper stopped instead of showing the source site error text. Open the live map in your browser instead.',
+    };
+  }
   if (!statusMatch && !ERROR_WORDING.test(scope)) return null;
 
   const bodyMatches = new Set(
@@ -4891,7 +4906,7 @@ export async function startSnapshotFromHtml(
       ),
     };
   }
-  const sourceError = detectSourceErrorPage(rawHtml);
+  const sourceError = detectSourceErrorPage(rawHtml, pageUrl);
   if (sourceError) {
     return {
       status: 'done',

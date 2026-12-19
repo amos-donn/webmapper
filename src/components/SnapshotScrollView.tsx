@@ -56,7 +56,6 @@ export function SnapshotScrollView({
       window.clearTimeout(missingTimerRef.current);
       missingTimerRef.current = null;
     }
-    let initSent = false;
 
     const recordCaptured = (assetUrl: string, kind: string, dataUrl: string) => {
       const current = capturedRef.current;
@@ -154,8 +153,6 @@ export function SnapshotScrollView({
       if (!data) return;
 
       if (data.source === 'webmapper-snapshot-shell' && data.type === 'shell-ready') {
-        if (initSent) return;
-        initSent = true;
         try {
           const html = withSnapshotScrollBridge(
             injectCapturedResources(snapshot.html, capturedRef.current),
