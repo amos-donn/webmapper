@@ -3299,7 +3299,7 @@ window.addEventListener('load',function(){setTimeout(notifyReady,80);});
 setTimeout(notifyReady,2500);
 function wmHasVisibleContent(){
   try{
-    if(document.body&&document.body.innerText&&document.body.innerText.trim().length>0) return true;
+    if(document.body&&document.body.innerText&&document.body.innerText.trim().length>20) return true;
     var els=document.querySelectorAll('canvas,img,svg,video,audio,iframe,object,embed,input,button,select,textarea');
     for(var i=0;i<els.length;i++){
       var r=els[i].getBoundingClientRect();
