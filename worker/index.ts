@@ -37,7 +37,7 @@ function corsHeaders(request: Request): Record<string, string> {
     'Access-Control-Allow-Origin': origin || '*',
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding, X-WM-Cookies',
     'Access-Control-Expose-Headers': 'X-WM-Gzip, Content-Encoding',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -568,21 +568,23 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       const advanced = url.searchParams.get('advanced') === '1' || url.searchParams.get('mode') === 'game';
       const force = url.searchParams.get('force') === '1';
       const ignoreRobots = url.searchParams.get('ignoreRobots') === '1';
+      const cookies = (request.headers.get('x-wm-cookies') ?? '').trim().slice(0, 4000);
+      const personal = cookies.length > 0;
       const cacheKey = `${ignoreRobots ? 'ignore-robots:' : ''}${advanced ? 'advanced:' : 'standard:'}${canonicalUrlKey(target.trim())}`;
       const cached = snapshotCache.get(cacheKey);
-      if (!force && cached && cached.expires > Date.now()) return jsonTextMaybeGzip(cached.json, request);
+      if (!personal && !force && cached && cached.expires > Date.now()) return jsonTextMaybeGzip(cached.json, request);
       if (acceptsSnapshotStream(request)) {
         return streamSnapshotRun(async (report) => {
-          const run = await startSnapshotPack(target.trim(), advanced, report, ignoreRobots);
-          if (run.status === 'done') storeSnapshotResult(cacheKey, run.response);
+          const run = await startSnapshotPack(target.trim(), advanced, report, ignoreRobots, cookies);
+          if (!personal && run.status === 'done') storeSnapshotResult(cacheKey, run.response);
           return run;
         }, 'page');
       }
-      const run = await startSnapshotPack(target.trim(), advanced, undefined, ignoreRobots);
+      const run = await startSnapshotPack(target.trim(), advanced, undefined, ignoreRobots, cookies);
       if (run.status === 'pending') {
         return await pendingResponse(run.session, run.pendingCount, request, run.progress);
       }
-      return jsonTextMaybeGzip(storeSnapshotResult(cacheKey, run.response), request);
+      return jsonTextMaybeGzip(personal ? JSON.stringify(run.response) : storeSnapshotResult(cacheKey, run.response), request);
     }
 
     if (url.pathname === '/api/snapshot-continue') {

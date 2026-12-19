@@ -601,20 +601,24 @@ export async function requestSnapshot(
   force = false,
   mode: PackMode = 'standard',
   onProgress?: SnapshotProgressListener,
+  cookies = '',
 ): Promise<SnapshotResponse> {
   const key = snapshotKey(url);
   if (!key) {
     return { ok: false, code: 'invalid_url', message: 'Add a web address to pack.', url };
   }
+  const cookieHeader = typeof cookies === 'string' ? cookies.trim().slice(0, 4000) : '';
+  const personal = cookieHeader.length > 0;
   const cacheKey = `${mode}:${key}`;
-  if (!force) {
+  if (!force && !personal) {
     const cached = readCachedSnapshot(cacheKey);
     if (cached) return { ok: true, snapshot: cached.snapshot };
-  } else {
+  } else if (!personal) {
     memorySnapshots.delete(cacheKey);
   }
+  const inflightKey = personal ? `${cacheKey}|${cookieHeader}` : cacheKey;
 
-  const existing = inflight.get(cacheKey);
+  const existing = inflight.get(inflightKey);
   if (existing) return existing;
 
   const pending = (async (): Promise<SnapshotResponse> => {
@@ -628,9 +632,11 @@ export async function requestSnapshot(
           const forceQuery = force ? '&force=1' : '';
           const robotsQuery = ignoreRobotsActive() ? '&ignoreRobots=1' : '';
           const snapshotPath = `/api/snapshot?url=${encodeURIComponent(key)}${advancedQuery}${forceQuery}${robotsQuery}`;
+          const snapshotHeaders: Record<string, string> = { Accept: 'application/json' };
+          if (personal) snapshotHeaders['X-WM-Cookies'] = cookieHeader;
           const response = await workerFetch(snapshotPath, {
             method: 'GET',
-            headers: { Accept: 'application/json' },
+            headers: snapshotHeaders,
             cache: 'no-store',
             signal: controller.signal,
           });
@@ -638,7 +644,7 @@ export async function requestSnapshot(
           if (!result && onProgress) {
             const fallback = await workerFetch(snapshotPath, {
               method: 'GET',
-              headers: { Accept: 'application/json' },
+              headers: snapshotHeaders,
               cache: 'no-store',
               signal: controller.signal,
             });
@@ -700,7 +706,7 @@ export async function requestSnapshot(
       if (result.ok) {
         const hydrated = await hydratePendingAssets(result.snapshot, controller.signal, onProgress);
         const finalResult: SnapshotResponse = { ok: true, snapshot: hydrated };
-        memorySnapshots.set(cacheKey, { snapshot: hydrated, cachedAt: Date.now() });
+        if (!personal) memorySnapshots.set(cacheKey, { snapshot: hydrated, cachedAt: Date.now() });
         return finalResult;
       }
       return result;
@@ -718,9 +724,9 @@ export async function requestSnapshot(
       window.clearTimeout(timer);
     }
   })().finally(() => {
-    inflight.delete(cacheKey);
+    inflight.delete(inflightKey);
   });
 
-  inflight.set(cacheKey, pending);
+  inflight.set(inflightKey, pending);
   return pending;
 }

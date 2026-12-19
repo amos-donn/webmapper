@@ -565,7 +565,14 @@ export function InteractView({
     scheduleLoadingUi();
     if (force) capturedMapRef.current.delete(entry.url);
 
-    const cached = entry.snapshot && (entry.snapshot.packMode ?? 'standard') === mode ? entry.snapshot : null;
+    let cookies = '';
+    try {
+      const jar = siteCookiesRef.current.get(new URL(entry.url).origin);
+      if (jar && jar.size > 0) cookies = [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+    } catch {
+      // Keep no cookies for an invalid address.
+    }
+    const cached = !cookies && entry.snapshot && (entry.snapshot.packMode ?? 'standard') === mode ? entry.snapshot : null;
     if (!force && cached) {
       const restored = cached;
       setProgress({ steps: { starting: {} }, active: 'starting' });
@@ -582,10 +589,16 @@ export function InteractView({
     setSnapshot(null);
     setCapturedCount(0);
     setLinks([]);
-    void requestSnapshot(entry.url, force, mode, (update) => {
-      if (requestSeqRef.current !== seq) return;
-      setProgress((previous) => advancePackProgress(previous, update));
-    })
+    void requestSnapshot(
+      entry.url,
+      force,
+      mode,
+      (update) => {
+        if (requestSeqRef.current !== seq) return;
+        setProgress((previous) => advancePackProgress(previous, update));
+      },
+      cookies,
+    )
       .then((response) => {
         if (requestSeqRef.current !== seq) return;
         if (response.ok) {

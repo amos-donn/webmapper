@@ -4372,8 +4372,9 @@ export async function startSnapshotPack(
   advanced = false,
   onProgress?: (progress: PackProgress) => void,
   ignoreRobots = false,
+  cookies = '',
 ): Promise<SnapshotPackRun> {
-  const response = await mapPage(rawUrl, { captureSource: true, skipExtract: true, ignoreRobots });
+  const response = await mapPage(rawUrl, { captureSource: true, skipExtract: true, ignoreRobots, cookies });
   if (!response.ok) {
     return { status: 'done', response: failure(response.code, response.message, response.url, response.finalUrl) };
   }

@@ -128,8 +128,9 @@ type HopResult =
   | { ok: true; response: Response; buffer: ArrayBuffer | null }
   | { ok: false; failure: HopFailure };
 
-async function fetchPageHop(url: URL, deadline: number): Promise<HopResult> {
+async function fetchPageHop(url: URL, deadline: number, cookies = ''): Promise<HopResult> {
   let lastFailure: HopFailure = { type: 'network', midResponse: false };
+  const hopHeaders = cookies ? { ...PAGE_HEADERS, Cookie: cookies } : PAGE_HEADERS;
 
   for (let attempt = 0; attempt < PAGE_ATTEMPTS; attempt += 1) {
     const remaining = deadline - Date.now();
@@ -140,7 +141,7 @@ async function fetchPageHop(url: URL, deadline: number): Promise<HopResult> {
       response = await fetch(url.href, {
         method: 'GET',
         redirect: 'manual',
-        headers: PAGE_HEADERS,
+        headers: hopHeaders,
         signal: AbortSignal.timeout(Math.min(FETCH_TIMEOUT_MS, remaining)),
       });
     } catch (error) {
@@ -171,7 +172,7 @@ async function fetchPageHop(url: URL, deadline: number): Promise<HopResult> {
       // the same identified request over the outbound TCP socket path.
       const remainingForSocket = deadline - Date.now();
       if (remainingForSocket > MIN_RETRY_WINDOW_MS) {
-        const socketResponse = await socketFetch(url, PAGE_HEADERS, {
+        const socketResponse = await socketFetch(url, hopHeaders, {
           timeoutMs: Math.min(12_000, remainingForSocket),
           maxBodyBytes: MAX_HTML_BYTES,
         });
@@ -225,6 +226,8 @@ export interface MapPageOptions {
   skipExtract?: boolean;
   /** User asked to ignore robots.txt after accepting the agreement. */
   ignoreRobots?: boolean;
+  /** Per-site cookies from the browser cookie jar, for signed-in pages. */
+  cookies?: string;
 }
 
 export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Promise<PageResponse> {
@@ -287,7 +290,7 @@ export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Pro
       );
     }
 
-    let hopResult = await fetchPageHop(current, deadline);
+    let hopResult = await fetchPageHop(current, deadline, options.cookies ?? '');
     const httpsTlsFailure = hopResult.ok && isTlsFailureStatus(hopResult.response.status);
     const httpsNetworkFailure = !hopResult.ok;
 
@@ -303,7 +306,7 @@ export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Pro
       if (isPublicHost(fallbackUrl.hostname)) {
         const fallbackRobots = options.ignoreRobots ? { allowed: true } : await checkRobots(fallbackUrl);
         if (fallbackRobots.allowed) {
-          const fallbackResult = await fetchPageHop(fallbackUrl, deadline);
+          const fallbackResult = await fetchPageHop(fallbackUrl, deadline, options.cookies ?? '');
           const fallbackFailed =
             !fallbackResult.ok || isTlsFailureStatus(fallbackResult.response.status);
           if (!fallbackFailed) {
