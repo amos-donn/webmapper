@@ -2122,7 +2122,7 @@ function wmSubmitForm(form){
       if(!live){ reportBlocked(target,method,'form'); wmShowFormResult(target,0,'send-failed'); return; }
       var finalUrl=live.url||target;
       if(live.redirected || finalUrl!==target){
-        try{parent.postMessage({source:'webmapper-snapshot-frame',type:'navigate',url:finalUrl,title:''},'*');}catch(err){}
+        try{parent.postMessage({source:'webmapper-snapshot-frame',type:'navigate',url:finalUrl,title:'',reload:true},'*');}catch(err){}
         return;
       }
       wmShowFormResult(finalUrl,Number(live.status)||200);

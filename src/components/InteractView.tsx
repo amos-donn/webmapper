@@ -665,13 +665,16 @@ export function InteractView({
   }, [scheduleLoadingUi]);
 
   const navigate = useCallback(
-    (rawUrl: string, title?: string, options?: { replace?: boolean }) => {
+    (rawUrl: string, title?: string, options?: { replace?: boolean; reload?: boolean }) => {
       const normalized = normalizeInputUrl(rawUrl);
       if (!normalized) return;
       const list = entriesRef.current;
       const currentIndex = indexRef.current;
       const active = list[currentIndex];
-      if (active && active.url === normalized && !options?.replace) return;
+      if (active && active.url === normalized && !options?.replace) {
+        if (options?.reload) loadEntry(active, true);
+        return;
+      }
       const entry: NavEntry = {
         id: nextEntryIdRef.current++,
         url: normalized,
@@ -1170,7 +1173,7 @@ export function InteractView({
         const linkUrl = typeof data.url === 'string' ? data.url : '';
         if (!linkUrl) return;
         const linkTitle = typeof data.title === 'string' ? data.title : '';
-        navigate(linkUrl, linkTitle);
+        navigate(linkUrl, linkTitle, { reload: data.reload === true });
         return;
       }
       if (data.type === 'links') {
