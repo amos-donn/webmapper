@@ -2075,6 +2075,27 @@ try{
     Location.prototype.assign=function(u){ wmHandleRedirect(u,'location'); };
     Location.prototype.replace=function(u){ wmHandleRedirect(u,'location'); };
   }catch(e){}
+  try{
+    if(window.navigation&&typeof window.navigation.addEventListener==='function'){
+      window.navigation.addEventListener('navigate',function(ev){
+        try{
+          if(!ev||ev.hashChange||ev.downloadRequest||ev.formData) return;
+          var dest=ev.destination&&ev.destination.url||'';
+          if(!dest) return;
+          var target=absoluteUrl(dest);
+          if(!target||!/^https?:/i.test(target)) return;
+          if(target===String(location.href).split('#')[0]) return;
+          if(ev.cancelable){ try{ev.preventDefault();}catch(e){} }
+          try{parent.postMessage({source:'webmapper-snapshot-frame',type:'navigate',url:target,title:'',redirect:true,intercept:'navigation'},'*');}catch(e){}
+        }catch(e){}
+      });
+    }
+  }catch(e){}
+  try{
+    window.addEventListener('beforeunload',function(){
+      try{parent.postMessage({source:'webmapper-snapshot-frame',type:'frame-leave',url:String(PAGE_URL||location.href)},'*');}catch(e){}
+    });
+  }catch(e){}
   var wmScanMetaRefresh=function(){
     try{
       var metas=document.querySelectorAll('meta[http-equiv]');
@@ -2965,6 +2986,7 @@ function wmRelayChildMessage(win,d){
     if(t==='site-error'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'site-error',code:d.code,heading:d.heading,message:d.message,url:d.url}); return; }
     if(t==='navigate'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'navigate',url:d.url,title:d.title,popup:d.popup===true,redirect:d.redirect===true}); return; }
     if(t==='popup-blocked'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'popup-blocked',url:d.url,reason:d.reason}); return; }
+    if(t==='frame-leave'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'frame-leave',url:d.url}); return; }
     if(t==='blocked'){ wmPostToHost({source:'webmapper-snapshot-frame',type:'blocked',url:d.url,method:d.method,transport:d.transport}); return; }
     if(t!=='frame-request'&&t!=='capture-request'&&t!=='live-request') return;
     if(WM_RELAY_SEQ>=200) return;

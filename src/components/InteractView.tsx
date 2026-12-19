@@ -21,6 +21,43 @@ type InteractMode = 'interactive' | 'scroll';
 const PLAYER_START_TIMEOUT_MS = 15_000;
 const MAX_OUTBOUND_LINKS = 2000;
 
+const FRAME_REFUSING_HOSTS = [
+  'github.com',
+  'accounts.google.com',
+  'accounts.youtube.com',
+  'login.microsoftonline.com',
+  'login.live.com',
+  'appleid.apple.com',
+  'facebook.com',
+  'x.com',
+  'twitter.com',
+  'auth0.com',
+  'okta.com',
+  'clerk.com',
+  'challenges.cloudflare.com',
+  'paypal.com',
+  'stripe.com',
+  'discord.com',
+  'slack.com',
+  'linkedin.com',
+];
+
+function refusesFraming(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return FRAME_REFUSING_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  } catch {
+    return false;
+  }
+}
+
+interface LivePaneState {
+  url: string;
+  sourceUrl: string;
+  opened: boolean;
+  needsReload?: boolean;
+}
+
 interface BlockedAttempt {
   url: string;
   method: string;
@@ -476,6 +513,8 @@ export function InteractView({
   const percentFloorRef = useRef(0);
   const [blocked, setBlocked] = useState<BlockedAttempt[]>([]);
   const [actionNotice, setActionNotice] = useState('');
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [livePane, setLivePane] = useState<LivePaneState | null>(null);
   const [mode, setMode] = useState<InteractMode>('interactive');
   const [linksOpen, setLinksOpen] = useState(false);
   const [links, setLinks] = useState<OutboundLink[]>([]);
@@ -500,6 +539,17 @@ export function InteractView({
     const timer = window.setTimeout(() => setActionNotice(''), 9000);
     return () => window.clearTimeout(timer);
   }, [actionNotice]);
+
+  useEffect(() => {
+    if (!helpOpen) return;
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target && target.closest('[data-interact-help-wrap]')) return;
+      setHelpOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    return () => window.removeEventListener('pointerdown', onDown, true);
+  }, [helpOpen]);
 
   const currentEntry = entries[historyIndex] ?? null;
   const currentEntryRef = useRef<NavEntry | null>(currentEntry);
@@ -564,6 +614,8 @@ export function InteractView({
     const mode = modeOverride ?? packModeRef.current;
     setReaderNote('');
     setPackError(null);
+    setLivePane(null);
+    setHelpOpen(false);
     setBlocked([]);
     setLinks([]);
     setFrameReady(false);
@@ -670,6 +722,41 @@ export function InteractView({
         setPhase('error');
       });
   }, [scheduleLoadingUi]);
+
+  const openExternalTarget = useCallback((target: string, title?: string) => {
+    const sourceUrl = snapshotRef.current?.url || currentEntryRef.current?.url || '';
+    const label = title || hostOf(target);
+    let opened = false;
+    try {
+      const win = window.open(target, '_blank');
+      if (win) {
+        opened = true;
+        try {
+          win.opener = null;
+        } catch {
+          // The new tab is still top-level.
+        }
+      }
+    } catch {
+      opened = false;
+    }
+    setLivePane({ url: target, sourceUrl, opened });
+    setActionNotice(
+      opened
+        ? `${label} does not allow embedding. Webmapper opened it as a top-level page in its own tab; use Back to return to this page.`
+        : `${label} does not allow embedding. Open it as a top-level page below, then use Back to return to this page.`,
+    );
+  }, []);
+
+  const moveLivePaneBack = useCallback(() => {
+    const pane = livePane;
+    setLivePane(null);
+    setActionNotice('');
+    if (pane?.needsReload) {
+      const entry = currentEntryRef.current;
+      if (entry) loadEntry(entry, false);
+    }
+  }, [livePane, loadEntry]);
 
   const navigate = useCallback(
     (rawUrl: string, title?: string, options?: { replace?: boolean; reload?: boolean }) => {
@@ -1185,6 +1272,10 @@ export function InteractView({
           setActionNotice('Webmapper could not open that popup or redirect because its address is not supported.');
           return;
         }
+        if (refusesFraming(normalized)) {
+          openExternalTarget(normalized, linkTitle);
+          return;
+        }
         if (data.popup === true) {
           let host = linkUrl;
           try {
@@ -1195,6 +1286,18 @@ export function InteractView({
           setActionNotice(`Opening ${host} in Webmapper. Use Back to return to this page.`);
         }
         navigate(linkUrl, linkTitle, { reload: data.reload === true });
+        return;
+      }
+      if (data.type === 'frame-leave') {
+        setLivePane((previous) =>
+          previous ?? {
+            url: '',
+            sourceUrl: snapshotRef.current?.url || currentEntryRef.current?.url || '',
+            opened: false,
+            needsReload: true,
+          },
+        );
+        setActionNotice('This page tried to open a page that does not allow embedding. Webmapper stopped the frame.');
         return;
       }
       if (data.type === 'popup-blocked') {
@@ -1259,7 +1362,7 @@ export function InteractView({
       }
       missingQueueRef.current.clear();
     };
-  }, [navigate, captureRuntimeFile, recordCaptured]);
+  }, [navigate, captureRuntimeFile, recordCaptured, openExternalTarget]);
 
   useEffect(() => {
     if (phase === 'reader') return;
@@ -1267,6 +1370,14 @@ export function InteractView({
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (livePane) {
+        moveLivePaneBack();
+        return;
+      }
+      if (helpOpen) {
+        setHelpOpen(false);
+        return;
+      }
       if (linksOpen) {
         setLinksOpen(false);
         return;
@@ -1275,7 +1386,7 @@ export function InteractView({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [phase, onClose, linksOpen]);
+  }, [phase, onClose, linksOpen, helpOpen, livePane, moveLivePaneBack]);
 
   const handleReopen = useCallback(() => {
     if (!snapshot || !currentEntry) {
@@ -1404,7 +1515,20 @@ export function InteractView({
                   role="group"
                   aria-label="Pack mode"
                   data-interact-pack-mode-toggle="true"
+                  data-active-mode={packMode}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                    event.preventDefault();
+                    const next: PackMode = packMode === 'advanced' ? 'standard' : 'advanced';
+                    packModeRef.current = next;
+                    setPackMode(next);
+                    const target = event.currentTarget.querySelector<HTMLElement>(
+                      `[data-interact-pack-mode-option="${next}"]`,
+                    );
+                    target?.focus();
+                  }}
                 >
+                  <span className="interact-mode-thumb" aria-hidden="true" />
                   <button
                     type="button"
                     className={`interact-mode-btn${packMode === 'advanced' ? ' is-active' : ''}`}
@@ -1546,56 +1670,191 @@ export function InteractView({
             </button>
           </div>
         ) : null}
-        <header className="full-page-head interact-head">
-          <div className="full-page-titles">
-            <span className="eyebrow">Interact · offline snapshot</span>
-            <h2>{shownTitle}</h2>
+        <header className="interact-bar" data-interact-bar="true">
+          <div className="interact-history" aria-label="Browsing history">
+            <button
+              type="button"
+              className="interact-icon-btn"
+              onClick={() => moveHistory(-1)}
+              disabled={!canBack}
+              data-interact-back="true"
+              aria-label="Back to the previous page"
+              title="Back"
+            >
+              <Icon name="arrowLeft" size={15} />
+            </button>
+            <button
+              type="button"
+              className="interact-icon-btn interact-forward-btn"
+              onClick={() => moveHistory(1)}
+              disabled={!canForward}
+              data-interact-forward="true"
+              aria-label="Forward to the next page"
+              title="Forward"
+            >
+              <Icon name="arrowRight" size={15} />
+            </button>
           </div>
-          <div className="full-page-actions interact-actions">
+          <div className="interact-address-wrap" data-interact-help-wrap="true">
+            <form
+              className={`interact-address${addressError ? ' has-error' : ''}`}
+              onSubmit={handleAddressSubmit}
+              noValidate
+              title={addressError || shownUrl}
+              data-interact-address-form="true"
+            >
+              <Icon name="lock" size={11} />
+              <input
+                type="text"
+                className="full-page-url interact-address-input"
+                inputMode="url"
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="go"
+                value={addressDraft}
+                onChange={(event) => {
+                  setAddressDraft(event.target.value);
+                  if (addressError) setAddressError(null);
+                }}
+                placeholder="Search page address"
+                aria-label="Page web address"
+                aria-invalid={Boolean(addressError)}
+                title={addressError || shownUrl}
+                data-interact-address="true"
+                data-interact-address-url={shownUrl}
+              />
+              <div className="interact-address-full" role="tooltip">
+                {addressError || shownUrl}
+              </div>
+              <button
+                type="submit"
+                className="interact-icon-btn interact-address-fetch"
+                data-interact-fetch="true"
+                aria-label="Fetch and pack this page"
+                title="Fetch and pack this page"
+              >
+                <Icon name="arrowRight" size={12} />
+              </button>
+              <button
+                type="button"
+                className={`interact-icon-btn interact-help-btn${helpOpen ? ' is-active' : ''}`}
+                onClick={() => setHelpOpen((open) => !open)}
+                aria-expanded={helpOpen}
+                aria-controls="interact-help-popover"
+                data-interact-help-toggle="true"
+                aria-label="Pack details"
+                title="Pack details and warnings"
+              >
+                <span aria-hidden="true">?</span>
+              </button>
+            </form>
+            {addressError ? (
+              <p className="interact-address-error" role="alert" data-interact-address-error="true">
+                {addressError}
+              </p>
+            ) : null}
+            {helpOpen && snapshot && phase === 'player' ? (
+              <div
+                id="interact-help-popover"
+                className="interact-help-popover"
+                role="dialog"
+                aria-label="Pack details"
+                data-interact-help-popover="true"
+              >
+                <div
+                  className="interact-help-row"
+                  data-interact-captured-count={capturedCount}
+                  data-interact-pack-stat={snapshot.packMode ?? packMode}
+                >
+                  <Icon name="globe" size={12} />
+                  <span>
+                    {snapshot.packMode === 'advanced' || packMode === 'advanced'
+                      ? `App Pack · ${
+                          capturedCount > 0
+                            ? `${formatNumber(capturedCount)} runtime ${capturedCount === 1 ? 'file' : 'files'} captured`
+                            : 'runtime capture on'
+                        }`
+                      : 'Standard pack'}
+                  </span>
+                </div>
+                <div
+                  className={`interact-help-row${blockedCount > 0 ? ' is-blocked' : ''}`}
+                  data-interact-blocked-count={blockedCount}
+                  title={
+                    latestBlocked
+                      ? `Last blocked: ${latestBlocked.method} ${latestBlocked.url} (${latestBlocked.transport})`
+                      : "Missing fetch/XHR calls use Webmapper's Worker while online; packed files run offline"
+                  }
+                >
+                  <Icon name="lock" size={12} />
+                  <span>{blockedLabel}</span>
+                </div>
+                <div
+                  className="interact-help-row"
+                  data-interact-stats="true"
+                  title={
+                    snapshot.runtimeUrls.length > 0
+                      ? `Runtime data packed: ${snapshot.runtimeUrls.join('\n')}`
+                      : undefined
+                  }
+                >
+                  <Icon name="info" size={12} />
+                  <span>
+                    <strong>{formatBytes(snapshot.stats.bytes)}</strong>
+                    {metrics.length > 0 ? ` · ${metrics.join(' · ')}` : ' · page shell'}
+                  </span>
+                </div>
+                {footerNotes.length > 0 ? (
+                  <div className="interact-help-notes" data-interact-notes="true">
+                    <Icon name="info" size={12} />
+                    <span>
+                      {footerNotes
+                        .map((note) => note.replace('Use Repack or Fetch to try again.', 'Use Repack to try again.'))
+                        .join(' · ')}
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+          <div className="interact-actions" role="toolbar" aria-label="Page controls">
             {phase === 'player' ? (
               <>
-                <div
-                  className="interact-mode-toggle"
-                  role="group"
-                  aria-label="Interaction mode"
-                  data-interact-mode-toggle="true"
-                >
-                  <button
-                    type="button"
-                    className={`interact-mode-btn${mode === 'interactive' ? ' is-active' : ''}`}
-                    aria-pressed={mode === 'interactive'}
-                    onClick={() => setMode('interactive')}
-                    data-interact-mode-option="interactive"
-                    title="Interactive player: links and page controls work"
-                  >
-                    <Icon name="play" size={11} />
-                    <span>Interactive</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`interact-mode-btn${mode === 'scroll' ? ' is-active' : ''}`}
-                    aria-pressed={mode === 'scroll'}
-                    onClick={() => setMode('scroll')}
-                    data-interact-mode-option="scroll"
-                    title="Just scroll: read the page, clicks do nothing"
-                  >
-                    <Icon name="scroll" size={11} />
-                    <span>Just scroll</span>
-                  </button>
-                </div>
                 <button
                   type="button"
-                  className="full-page-action"
-                  onClick={handleReopen}
-                  data-interact-reopen="true"
-                  title="Reload the packed snapshot without using the network"
+                  className={`interact-icon-btn interact-mode-toggle${mode === 'scroll' ? ' is-active' : ''}`}
+                  aria-pressed={mode === 'scroll'}
+                  onClick={() => setMode(mode === 'interactive' ? 'scroll' : 'interactive')}
+                  data-interact-mode-toggle="true"
+                  data-interact-mode-current={mode}
+                  aria-label={
+                    mode === 'interactive'
+                      ? 'Interactive mode on. Switch to Just scroll'
+                      : 'Just scroll mode on. Switch to Interactive'
+                  }
+                  title={
+                    mode === 'interactive'
+                      ? 'Interactive mode: links and controls work. Click for Just scroll'
+                      : 'Just scroll mode: clicks do nothing. Click for Interactive'
+                  }
                 >
-                  <Icon name="retry" size={13} />
-                  <span>Reopen</span>
+                  <Icon name={mode === 'interactive' ? 'play' : 'scroll'} size={14} />
                 </button>
                 <button
                   type="button"
-                  className={`full-page-action interact-pack-toggle${appPackActive ? ' is-active' : ''}`}
+                  className="interact-icon-btn"
+                  onClick={handleReopen}
+                  data-interact-reopen="true"
+                  aria-label="Reopen snapshot"
+                  title="Reopen: reload the packed snapshot without using the network"
+                >
+                  <Icon name="retry" size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`interact-icon-btn interact-pack-toggle${appPackActive ? ' is-active' : ''}`}
                   onClick={handleTogglePackMode}
                   disabled={appPackActive}
                   aria-disabled={appPackActive}
@@ -1603,62 +1862,62 @@ export function InteractView({
                   data-interact-pack-mode={activePackMode}
                   data-interact-pack-toggle="true"
                   data-interact-pack-disabled={appPackActive ? 'true' : 'false'}
-                  title={appPackActive ? 'This page is already packed as an App Pack' : 'Pack this page as an App Pack'}
+                  aria-label={appPackActive ? 'App Pack active, already packed as an App Pack' : 'Pack as App Pack'}
+                  title={appPackActive ? 'This page is already packed as an App Pack' : 'App Pack: pack this page with app files and runtime capture'}
                 >
-                  <Icon name="globe" size={13} />
-                  <span>App Pack</span>
+                  <Icon name="globe" size={14} />
                 </button>
                 <button
                   type="button"
-                  className="full-page-action"
+                  className="interact-icon-btn"
                   onClick={handleRepack}
                   data-interact-repack="true"
-                  title="Fetch and pack this page again"
+                  aria-label="Repack page"
+                  title="Repack: fetch and pack this page again"
                 >
-                  <Icon name="loader" size={13} />
-                  <span>Repack</span>
+                  <Icon name="loader" size={14} />
                 </button>
                 <button
                   type="button"
-                  className="full-page-action"
+                  className="interact-icon-btn"
                   onClick={handleUseStaticReader}
                   data-interact-static="true"
-                  title="Show the static full-page reader instead of the running snapshot"
+                  aria-label="Open static reader"
+                  title="Reader: show the static full-page reader instead of the running snapshot"
                 >
-                  <Icon name="scroll" size={13} />
-                  <span>Reader</span>
+                  <Icon name="scroll" size={14} />
                 </button>
                 <a
-                  className="full-page-action"
+                  className="interact-icon-btn"
                   href={shownUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   data-interact-open-live="true"
-                  title="Open the original live page in a new tab"
+                  aria-label="Open live page in a new tab"
+                  title="Open live page in a new tab"
                 >
-                  <span>Open live page</span>
-                  <Icon name="external" size={12} />
+                  <Icon name="external" size={14} />
                 </a>
               </>
             ) : null}
             <button
               type="button"
-              className={`full-page-action interact-links-toggle${linksOpen ? ' is-active' : ''}`}
+              className={`interact-icon-btn interact-links-toggle${linksOpen ? ' is-active' : ''}`}
               onClick={() => setLinksOpen((open) => !open)}
               aria-expanded={linksOpen}
               aria-controls="interact-links-panel"
+              aria-label={`Links: ${formatNumber(links.length)} outbound links`}
+              title="Links: show all links going out from this page"
               data-interact-links-toggle="true"
-              title="Show all links going out from this page"
             >
-              <Icon name="list" size={13} />
-              <span>Links</span>
+              <Icon name="list" size={14} />
               <span className="interact-links-count" data-interact-links-count={links.length}>
                 {formatNumber(links.length)}
               </span>
             </button>
             <button
               type="button"
-              className="full-page-action is-primary"
+              className="interact-icon-btn is-primary"
               onClick={onClose}
               data-interact-close="true"
               aria-label={
@@ -1672,85 +1931,77 @@ export function InteractView({
                   : 'Close Interact (Esc)'
               }
             >
-              <Icon name="arrowLeft" size={13} />
-              <span>{backLabel}</span>
+              <Icon name="arrowLeft" size={14} />
             </button>
           </div>
         </header>
 
-        <div className="interact-nav" aria-label="Browsing history and address">
-          <div className="interact-nav-buttons">
+        {footerNotes.length > 0 && phase === 'player' ? (
+          <div className="interact-hint" data-interact-hint="true" role="status">
+            <Icon name="info" size={12} />
+            <span>
+              {footerNotes
+                .map((note) => note.replace('Use Repack or Fetch to try again.', 'Use Repack to try again.'))
+                .join(' · ')}
+            </span>
             <button
               type="button"
-              className="interact-nav-btn"
-              onClick={() => moveHistory(-1)}
-              disabled={!canBack}
-              data-interact-back="true"
-              aria-label="Back to the previous page"
-              title="Back"
+              className="interact-hint-action"
+              onClick={handleRepack}
+              data-interact-hint-repack="true"
             >
-              <Icon name="arrowLeft" size={14} />
-              <span>Back</span>
-            </button>
-            <button
-              type="button"
-              className="interact-nav-btn"
-              onClick={() => moveHistory(1)}
-              disabled={!canForward}
-              data-interact-forward="true"
-              aria-label="Forward to the next page"
-              title="Forward"
-            >
-              <span>Forward</span>
-              <Icon name="arrowRight" size={14} />
+              Repack
             </button>
           </div>
-          <form
-            className={`interact-address${addressError ? ' has-error' : ''}`}
-            onSubmit={handleAddressSubmit}
-            noValidate
-            title={addressError || shownUrl}
-            data-interact-address-form="true"
-          >
-            <Icon name="lock" size={12} />
-            <input
-              type="text"
-              className="full-page-url interact-address-input"
-              inputMode="url"
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              enterKeyHint="go"
-              value={addressDraft}
-              onChange={(event) => {
-                setAddressDraft(event.target.value);
-                if (addressError) setAddressError(null);
-              }}
-              placeholder="Enter a web address"
-              aria-label="Page web address"
-              aria-invalid={Boolean(addressError)}
-              data-interact-address="true"
-              data-interact-address-url={shownUrl}
-            />
-            <button
-              type="submit"
-              className="interact-address-fetch"
-              data-interact-fetch="true"
-              aria-label="Fetch this page"
-              title="Fetch and pack this page"
-            >
-              Fetch
-            </button>
-          </form>
-          {addressError ? (
-            <p className="interact-address-error" role="alert" data-interact-address-error="true">
-              {addressError}
-            </p>
-          ) : null}
-        </div>
+        ) : null}
 
         <div className="interact-body" data-interact-body="true">
+          {livePane ? (
+            <div
+              className="interact-live-pane"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Top-level page opened because embedding is refused"
+              data-interact-live-pane="true"
+              data-interact-live-url={livePane.url}
+            >
+              <span className="eyebrow">Live page · top-level</span>
+              <h1>{livePane.url ? hostOf(livePane.url) : 'This page cannot be embedded'}</h1>
+              <p>
+                This sign-in or redirect page does not allow embedding in a frame. Webmapper does not
+                put it in an iframe. Open it as a real top-level page in its own tab, then come back here.
+              </p>
+              {livePane.url ? <p className="interact-live-url">{livePane.url}</p> : null}
+              <div className="full-page-state-actions">
+                {livePane.url ? (
+                  <a
+                    className="full-page-action is-primary"
+                    href={livePane.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-interact-live-open="true"
+                  >
+                    <span>Open top-level page</span>
+                    <Icon name="external" size={12} />
+                  </a>
+                ) : null}
+                <button
+                  type="button"
+                  className="full-page-action"
+                  onClick={moveLivePaneBack}
+                  data-interact-live-back="true"
+                >
+                  <Icon name="arrowLeft" size={13} />
+                  <span>
+                    Back to {livePane.sourceUrl ? hostOf(livePane.sourceUrl) : 'source page'}
+                  </span>
+                </button>
+              </div>
+              <p className="interact-live-hint">
+                Cookies for each site stay in the session cookie jar when you return to the source page.
+              </p>
+            </div>
+          ) : null}
           {phase === 'packing' && showLoadingUi ? (
             <InteractLoadingScreen
               packMode={packMode}
@@ -1905,59 +2156,6 @@ export function InteractView({
           ) : null}
         </div>
 
-        {snapshot && phase === 'player' ? (
-          <footer className="interact-foot" data-interact-foot="true">
-            <div className="interact-stats-row">
-              <span
-                className="interact-stat interact-pack-stat"
-                data-interact-captured-count={capturedCount}
-                data-interact-pack-stat={snapshot.packMode ?? packMode}
-                title="Files requested by the running app and captured through Webmapper for offline replay"
-              >
-                <Icon name="globe" size={12} />
-                <span>
-                  {snapshot.packMode === 'advanced' || packMode === 'advanced'
-                    ? capturedCount > 0
-                      ? `${formatNumber(capturedCount)} runtime ${capturedCount === 1 ? 'file' : 'files'} captured`
-                      : 'App Pack · runtime capture on'
-                    : 'Standard pack'}
-                </span>
-              </span>
-              <span
-                className={`interact-stat interact-net${blockedCount > 0 ? ' is-blocked' : ''}`}
-                data-interact-blocked-count={blockedCount}
-                title={
-                  latestBlocked
-                    ? `Last blocked: ${latestBlocked.method} ${latestBlocked.url} (${latestBlocked.transport})`
-                    : "Missing fetch/XHR calls use Webmapper's Worker while online; packed files run offline"
-                }
-              >
-                <Icon name="lock" size={12} />
-                <span>{blockedLabel}</span>
-              </span>
-              <span
-                className="interact-stat"
-                data-interact-stats="true"
-                title={
-                  snapshot.runtimeUrls.length > 0
-                    ? `Runtime data packed: ${snapshot.runtimeUrls.join('\n')}`
-                    : undefined
-                }
-              >
-                <strong>{formatBytes(snapshot.stats.bytes)}</strong>
-                <span>
-                  {metrics.length > 0 ? ` · ${metrics.join(' · ')}` : ' · page shell'}
-                </span>
-              </span>
-            </div>
-            {footerNotes.length > 0 ? (
-              <div className="interact-notes" data-interact-notes="true">
-                <Icon name="info" size={12} />
-                <span>{footerNotes.join(' · ')}</span>
-              </div>
-            ) : null}
-          </footer>
-        ) : null}
       </main>
     </div>
   );

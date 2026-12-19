@@ -231,6 +231,34 @@ export function Spinner({ size = 14, className = '' }: { size?: number; classNam
   return <Icon name="loader" size={size} className={`spin ${className}`.trim()} />;
 }
 
+export function MapCardMark({ size = 30 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="#FBFAF7" />
+      <rect x="6.5" y="7.5" width="9" height="7.5" rx="2" fill="#1F5AD6" />
+      <rect x="17" y="17" width="8.5" height="7.5" rx="2" fill="#BC5328" />
+      <path d="M11 15v3.2c0 2.4 1.9 3.8 4.2 3.8h2" stroke="#1E1F1B" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="23" cy="10.2" r="2.5" fill="#1E1F1B" />
+      <path d="M9 11.2h3.8" stroke="#FBFAF7" strokeWidth="1.4" strokeLinecap="round" />
+      <path d="M19.8 20.8h3" stroke="#FBFAF7" strokeWidth="1.4" strokeLinecap="round" />
+      <circle cx="8" cy="23.3" r="2.1" fill="#1F5AD6" />
+    </svg>
+  );
+}
+
+export function InteractCardMark({ size = 30 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="#FBFAF7" />
+      <rect x="6.5" y="7" width="19" height="18" rx="5" fill="#1F5AD6" />
+      <path d="M14 11.8v8.4c0 .8.9 1.3 1.6.9l6.6-4.2c.6-.4.6-1.4 0-1.8l-6.6-4.2c-.7-.4-1.6.1-1.6.9Z" fill="#FBFAF7" />
+      <circle cx="24" cy="8.2" r="2.8" fill="#BC5328" />
+      <path d="M7.5 24.5c2.2.9 4.7.7 6.6-.5" stroke="#1E1F1B" strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx="7" cy="8" r="1.8" fill="#BC5328" />
+    </svg>
+  );
+}
+
 export function BrandMark({ size = 28 }: { size?: number }) {
   return (
     <svg

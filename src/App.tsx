@@ -26,7 +26,7 @@ import {
 } from '../shared/types';
 import { canonicalUrlKey, formatNumber, hostOf, normalizeInputUrl, siteDomain } from '../shared/url';
 import { Canvas } from './components/Canvas';
-import { BrandMark, Icon } from './components/Icons';
+import { BrandMark, Icon, InteractCardMark, MapCardMark } from './components/Icons';
 import { MapBar } from './components/MapBar';
 import { SidePanel } from './components/SidePanel';
 import { TopBar } from './components/TopBar';
@@ -2809,7 +2809,7 @@ export default function App() {
               data-start-card="map"
             >
               <span className="start-card-icon" aria-hidden="true">
-                <Icon name="sitemap" size={21} />
+                <MapCardMark size={30} />
               </span>
               <span className="start-card-title">Map</span>
               <span className="start-card-desc">
@@ -2826,7 +2826,7 @@ export default function App() {
               data-start-card="interact"
             >
               <span className="start-card-icon" aria-hidden="true">
-                <Icon name="play" size={21} />
+                <InteractCardMark size={30} />
               </span>
               <span className="start-card-title">Interact</span>
               <span className="start-card-desc">

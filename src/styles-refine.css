@@ -5161,3 +5161,728 @@ textarea {
   font: 600 11.5px system-ui, sans-serif;
   cursor: pointer;
 }
+
+/* ---- Job 2: compact Interact bar, edge-to-edge frame, flat cards, pressed states ---- */
+
+/* Buttons: no borders/outlines; keep keyboard focus rings. Pressed state is short and clear. */
+button,
+a.full-page-action,
+[role="button"],
+.site-dialog-btn {
+  border: 0 !important;
+}
+
+button:focus:not(:focus-visible),
+a.full-page-action:focus:not(:focus-visible),
+[role="button"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button:focus-visible,
+a.full-page-action:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+button:not(:disabled):active,
+button:not(:disabled).is-pressed,
+a.full-page-action:active,
+a.full-page-action.is-pressed,
+[role="button"]:not([aria-disabled="true"]):active,
+[role="button"]:not([aria-disabled="true"]).is-pressed {
+  transform: translateY(1px) scale(0.98);
+  filter: brightness(0.9);
+  opacity: 0.88;
+  transition-duration: 55ms !important;
+}
+
+/* Interact: fill the pane edge to edge. */
+.interact-panel {
+  position: relative;
+}
+
+.interact-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  position: relative;
+  z-index: 40;
+}
+
+.interact-history {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.interact-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.interact-icon-btn {
+  appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease, transform 0.05s ease;
+}
+
+.interact-icon-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.interact-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.interact-icon-btn.is-active {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.interact-icon-btn.is-primary {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.interact-icon-btn.is-primary:hover:not(:disabled) {
+  background: var(--button-hover, var(--ink));
+  color: var(--paper);
+}
+
+.interact-mode-toggle.is-active {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.interact-mode-toggle.is-active:hover:not(:disabled) {
+  background: var(--button-hover, var(--ink));
+  color: var(--paper);
+}
+
+.interact-pack-toggle.is-active {
+  background: var(--surface-2);
+}
+
+.interact-links-toggle {
+  overflow: visible;
+}
+
+.interact-links-count {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: #BC5328;
+  color: #FBFAF7;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.interact-address-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.interact-bar .interact-address {
+  position: relative;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 2px 0 9px;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  box-shadow: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.interact-bar .interact-address:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
+.interact-bar .interact-address.has-error {
+  border-color: var(--danger);
+}
+
+.interact-bar .interact-address > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.interact-bar .interact-address .full-page-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.interact-bar .interact-address-input {
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font: inherit;
+  line-height: 1;
+  text-overflow: ellipsis;
+}
+
+.interact-bar .interact-address-input:focus {
+  color: var(--ink);
+}
+
+.interact-address-full {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 70;
+  max-width: min(560px, calc(100vw - 16px));
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.interact-address:hover .interact-address-full,
+.interact-address-input:focus ~ .interact-address-full {
+  opacity: 1;
+  visibility: visible;
+}
+
+.interact-bar .interact-address-fetch {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--paper);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.interact-bar .interact-address-fetch:hover {
+  background: var(--button-hover, var(--ink));
+}
+
+.interact-help-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.interact-help-btn:hover:not(:disabled),
+.interact-help-btn.is-active {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.interact-bar .interact-address-error {
+  top: calc(100% + 6px);
+  left: 0;
+  right: auto;
+}
+
+.interact-help-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(360px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.45;
+  box-shadow: var(--shadow-card);
+}
+
+.interact-help-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.interact-help-row svg,
+.interact-help-notes svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.interact-help-row.is-blocked {
+  color: var(--ink-2);
+}
+
+.interact-help-row strong {
+  font-weight: 650;
+}
+
+.interact-help-notes {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+
+.interact-hint {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.interact-hint > svg {
+  flex: none;
+}
+
+.interact-hint > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.interact-hint-action {
+  appearance: none;
+  flex: none;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.interact-body {
+  position: relative;
+  padding: 0 !important;
+  background: var(--paper);
+}
+
+.interact-frame-wrap {
+  border: 0;
+  border-radius: 0;
+  background: #fff;
+  box-shadow: none;
+}
+
+.interact-frame-wait {
+  border-radius: 0;
+}
+
+.interact-links-panel {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 25;
+  width: min(320px, 38vw);
+  max-height: none;
+  margin: 0;
+  border-radius: 10px;
+}
+
+/* Pack-mode tabs: sliding indicator. */
+.interact-mode-toggle {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: stretch;
+  gap: 0;
+  height: 32px;
+  padding: 2px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.interact-mode-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  border-radius: 7px;
+  background: var(--ink);
+  transition: transform 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  pointer-events: none;
+}
+
+.interact-mode-toggle[data-active-mode="standard"] .interact-mode-thumb {
+  transform: translateX(100%);
+}
+
+.interact-mode-toggle .interact-mode-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.interact-mode-toggle .interact-mode-btn:hover {
+  color: var(--ink);
+}
+
+.interact-mode-toggle .interact-mode-btn.is-active,
+.interact-mode-toggle .interact-mode-btn.is-active:hover {
+  background: transparent;
+  color: var(--paper);
+}
+
+/* Live top-level pane for frame-refusing sign-in / redirect targets. */
+.interact-live-pane {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px clamp(16px, 6vw, 64px);
+  overflow: auto;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.interact-live-pane h1 {
+  margin: 0;
+  font-size: clamp(20px, 3vw, 30px);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.interact-live-pane p {
+  max-width: 580px;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.interact-live-pane .interact-live-url {
+  max-width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.interact-live-pane .interact-live-hint {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+/* Start cards: multicolor icons, flat and calm. */
+.start-card {
+  border: 0 !important;
+  background: var(--surface);
+  box-shadow: var(--shadow-card, var(--shadow-xs));
+  transition: background 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.start-card:hover {
+  border: 0;
+  background: var(--surface-2);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card, var(--shadow-xs));
+}
+
+.start-card-icon {
+  width: 48px;
+  height: 48px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: none;
+}
+
+.start-card[data-start-card="map"] .start-card-icon {
+  background: color-mix(in srgb, #1F5AD6 11%, var(--paper));
+}
+
+.start-card[data-start-card="interact"] .start-card-icon {
+  background: color-mix(in srgb, #BC5328 12%, var(--paper));
+}
+
+.start-card-icon svg {
+  display: block;
+  width: 32px;
+  height: 32px;
+}
+
+.start-card-go svg {
+  transition: transform 0.14s ease;
+}
+
+.start-card[data-start-card="map"]:hover .start-card-go svg {
+  color: #1F5AD6;
+  transform: translateX(2px);
+}
+
+.start-card[data-start-card="interact"]:hover .start-card-go svg {
+  color: #BC5328;
+  transform: translateX(2px);
+}
+
+/* Compact bar and cards on narrow widths: 320 and 360 px must stay on one line. */
+@media (max-width: 700px) {
+  .interact-bar {
+    gap: 4px;
+    padding: 4px 6px;
+  }
+
+  .interact-history,
+  .interact-actions {
+    gap: 0;
+  }
+
+  .interact-icon-btn {
+    width: 26px;
+    height: 26px;
+  }
+
+  .interact-body {
+    padding: 0 !important;
+  }
+
+  .interact-frame-wrap {
+    border-radius: 0;
+  }
+
+  .interact-links-panel {
+    top: 6px;
+    right: 6px;
+    bottom: 6px;
+    width: min(280px, 70vw);
+    margin: 0;
+  }
+}
+
+@media (max-width: 520px) {
+  .interact-body {
+    flex-direction: row;
+    position: relative;
+  }
+
+  .interact-links-panel {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    bottom: 6px;
+    z-index: 25;
+    width: min(280px, calc(100% - 12px));
+    flex: none;
+    min-height: 0;
+    max-height: none;
+    margin: 0;
+    border-radius: 8px;
+  }
+}
+
+@media (max-width: 400px) {
+  .interact-bar {
+    gap: 2px;
+    padding: 4px 4px;
+  }
+
+  .interact-forward-btn {
+    display: none;
+  }
+
+  .interact-icon-btn {
+    width: 23px;
+    height: 23px;
+    border-radius: 6px;
+  }
+
+  .interact-icon-btn svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .interact-bar .interact-address {
+    height: 28px;
+    padding: 0 2px 0 7px;
+    gap: 2px;
+  }
+
+  .interact-bar .interact-address > svg {
+    display: none;
+  }
+
+  .interact-bar .interact-address .full-page-url {
+    font-size: 10.5px;
+  }
+
+  .interact-bar .interact-address-fetch,
+  .interact-help-btn {
+    width: 21px;
+    height: 21px;
+  }
+
+  .interact-icon-btn svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .interact-links-count {
+    top: -3px;
+    right: -3px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    font-size: 8px;
+  }
+
+  .start-card-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+  }
+
+  .start-card-icon svg {
+    width: 26px;
+    height: 26px;
+  }
+}
+
+@media (max-width: 340px) {
+  .start-card-icon {
+    width: 34px;
+    height: 34px;
+  }
+
+  .start-card-icon svg {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  a.full-page-action,
+  [role="button"],
+  .start-card,
+  .start-card-go svg {
+    transition-duration: 0.01ms !important;
+  }
+
+  button:not(:disabled):active,
+  button:not(:disabled).is-pressed,
+  a.full-page-action:active,
+  a.full-page-action.is-pressed,
+  [role="button"]:not([aria-disabled="true"]):active,
+  [role="button"]:not([aria-disabled="true"]).is-pressed {
+    transform: none;
+  }
+
+  .interact-mode-thumb,
+  .start-card,
+  .start-card:hover,
+  .start-card:hover .start-card-go svg {
+    transition: none !important;
+    transform: none;
+  }
+}
