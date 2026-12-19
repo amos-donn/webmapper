@@ -60,9 +60,15 @@ const SNAPSHOT_SCROLL_BRIDGE =
 /** Add the read-only scroll bridge to a packed snapshot HTML document. */
 export function withSnapshotScrollBridge(html: string): string {
   if (!html) return html;
-  const at = html.toLowerCase().lastIndexOf('</body>');
-  if (at >= 0) return `${html.slice(0, at)}${SNAPSHOT_SCROLL_BRIDGE}${html.slice(at)}`;
-  return `${html}${SNAPSHOT_SCROLL_BRIDGE}`;
+  let out = html;
+  const marker = '<script id="wm-snapshot-runtime">';
+  const startScroll = '<script>window.__wmStartScrollOnly=true;</script>';
+  if (out.includes(marker)) out = out.replace(marker, `${startScroll}${marker}`);
+  else if (/<head(?:\s[^>]*)?>/i.test(out)) out = out.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}${startScroll}`);
+  else out = `${startScroll}${out}`;
+  const at = out.toLowerCase().lastIndexOf('</body>');
+  if (at >= 0) return `${out.slice(0, at)}${SNAPSHOT_SCROLL_BRIDGE}${out.slice(at)}`;
+  return `${out}${SNAPSHOT_SCROLL_BRIDGE}`;
 }
 
 /** Turn a cleaned renderHtml snapshot into a read-only, full-height page. */

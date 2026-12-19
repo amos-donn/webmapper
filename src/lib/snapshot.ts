@@ -469,7 +469,21 @@ async function hydratePendingAssets(
   // video sites otherwise add tens of megabytes and many round trips.
   const allWanted = assets.filter((asset) => asset.kind !== 'media');
   const maxAssets = snapshot.packMode === 'advanced' ? 260 : 180;
-  const wanted = allWanted.slice(0, maxAssets);
+  // Load critical assets before the frame starts: scripts, styles, data, fonts
+  // and the first images in document order. Lazy images below the first view
+  // are requested by the runtime after the frame is already on screen.
+  const imageCap = snapshot.packMode === 'advanced' ? 28 : 20;
+  const critical: PendingAsset[] = [];
+  let criticalImages = 0;
+  for (const asset of allWanted) {
+    if (asset.kind === 'image') {
+      if (criticalImages >= imageCap) continue;
+      criticalImages += 1;
+    }
+    if (critical.length >= maxAssets) break;
+    critical.push(asset);
+  }
+  const wanted = critical;
   const total = wanted.length;
   // Very large pages already carry a big HTML document. Keep the extra
   // pending-asset payload smaller there so the frame can load without
@@ -572,7 +586,12 @@ async function hydratePendingAssets(
   // same font or image payload many times and bloated the snapshot several
   // megabytes.
   const pendingMap: Record<string, string> = {};
-  for (const [token, dataUrl] of tokenMap) pendingMap[token] = dataUrl;
+  for (const asset of assets) {
+    const dataUrl = dataByUrl.get(asset.url);
+    if (dataUrl) pendingMap[asset.token] = dataUrl;
+    else if (asset.kind === 'image' || asset.kind === 'icon') pendingMap[asset.token] = asset.url;
+    else pendingMap[asset.token] = 'data:,';
+  }
   const payload = JSON.stringify(pendingMap)
     .replace(/</g, '\\u003c')
     .replace(/\u2028/g, '\\u2028')
@@ -590,9 +609,10 @@ async function hydratePendingAssets(
   }
   stats.bytes = new TextEncoder().encode(html).byteLength;
   const notes = [...(snapshot.notes || [])];
+  const lazySkipped = allWanted.filter((asset) => !dataByUrl.has(asset.url) && (asset.kind === 'image' || asset.kind === 'icon')).length;
   if (skippedForTime) {
-    notes.push('Some extra images or files were skipped to finish packing in time.');
-  } else if (missingCount > 0) {
+    notes.push('Some extra images were left to load after the page opens.');
+  } else if (missingCount > 0 && lazySkipped === 0) {
     notes.push('Some extra assets did not load. Use Repack or Fetch to try again.');
   }
   return { ...snapshot, html, stats, notes, pendingAssets: [] };
@@ -739,7 +759,8 @@ export async function requestSnapshot(
       if (!packed.ok) {
         return packed.url ? packed : { ...packed, url: key };
       }
-      const hydrated = await hydratePendingAssets(packed.snapshot, controller.signal, onProgress, packDeadline);
+      const hydrateDeadline = Math.min(packDeadline, Date.now() + 3_500);
+      const hydrated = await hydratePendingAssets(packed.snapshot, controller.signal, onProgress, hydrateDeadline);
       const finalResult: SnapshotResponse = { ok: true, snapshot: hydrated };
       if (!personal) memorySnapshots.set(cacheKey, { snapshot: hydrated, cachedAt: Date.now() });
       return finalResult;

@@ -1528,7 +1528,12 @@ setTimeout(wmEnsureDomReady,250);
 function resolvePendingValue(value){
   if(typeof value!=='string') return value;
   if(value.indexOf('data:,wm-pending-')===0) value=value.slice(6);
-  if(value.indexOf('wm-pending-')===0 && Object.prototype.hasOwnProperty.call(WM_PENDING,value)) return WM_PENDING[value];
+  if(value.indexOf('wm-pending-')===0){
+    if(!Object.prototype.hasOwnProperty.call(WM_PENDING,value)) return value;
+    var pendingValue=WM_PENDING[value];
+    if(typeof pendingValue==='string' && /^https?:/i.test(pendingValue)) reportMissingAsset(pendingValue);
+    return pendingValue;
+  }
   if(value.indexOf('data:text/css')===0 && value.indexOf('wm-pending-')>=0){
     if(Object.prototype.hasOwnProperty.call(WM_PENDING_CSS,value)) return WM_PENDING_CSS[value];
     try{
@@ -1537,7 +1542,7 @@ function resolvePendingValue(value){
       var head=value.slice(0,comma+1); var body=value.slice(comma+1);
       var isB64=/;base64$/i.test(value.slice(0,comma));
       var css=isB64?atob(body):decodeURIComponent(body);
-      css=css.replace(/(?:data:,)?wm-pending-(?:asset|script)-[0-9]+/g,function(t){ if(t.indexOf('data:,')===0) t=t.slice(6); return Object.prototype.hasOwnProperty.call(WM_PENDING,t)?WM_PENDING[t]:'data:,';});
+      css=css.replace(/(?:data:,)?wm-pending-(?:asset|script)-[0-9]+/g,function(t){ if(t.indexOf('data:,')===0) t=t.slice(6); if(!Object.prototype.hasOwnProperty.call(WM_PENDING,t)) return 'data:,'; var pv=WM_PENDING[t]; if(typeof pv==='string' && /^https?:/i.test(pv)){ reportMissingAsset(pv); return 'data:,'; } return pv;});
       var resolved=head+(isB64?btoa(css):encodeURIComponent(css));
       WM_PENDING_CSS[value]=resolved;
       return resolved;
@@ -1562,7 +1567,7 @@ var missingAssets={};
 var missingCount=0;
 var blocked=[];
 var blockedSent=0;
-var scrollOnly=false;
+var scrollOnly=window.__wmStartScrollOnly===true;
 var wmScrollStyle=null;
 var pathIndex={};
 var wmAbsCache={},wmAbsCacheCount=0;
@@ -3218,7 +3223,12 @@ window.addEventListener('message',function(ev){
   var changed=false;
   try{
     Object.keys(d.assets).forEach(function(u){
-      if(typeof d.assets[u]==='string'){ WM_ASSETS[u]=d.assets[u]; changed=true; }
+      if(typeof d.assets[u]==='string'){
+        WM_ASSETS[u]=d.assets[u]; changed=true;
+        Object.keys(WM_PENDING).forEach(function(t){
+          if(WM_PENDING[t]===u) WM_PENDING[t]=d.assets[u];
+        });
+      }
     });
     if(changed){
       rebuildResourceIndexes(); rewriteAssetTree(document);
@@ -4116,7 +4126,7 @@ async function packHtml(
   // maps after boot. Fetch the chunks so the runtime can serve them as data
   // script URLs while the live network stays blocked.
   const dynamicChunks = collectDynamicScriptChunkUrls(ctx, scriptSources);
-  await mapLimit(dynamicChunks.scripts, 8, async (chunkUrl) => {
+  await mapLimit(dynamicChunks.scripts, 12, async (chunkUrl) => {
     if (inlinedClassicUrls.has(chunkUrl)) return;
     const res = await fetchResource(ctx, chunkUrl, 'js');
     if (res.ok && res.text !== undefined) {
@@ -4155,7 +4165,7 @@ async function packHtml(
   // Runtime data: serve captured GET responses from the fetch/XHR shim.
   const maxRuntimeEndpoints = ctx.advanced ? ADVANCED_MAX_RUNTIME_ENDPOINTS : MAX_RUNTIME_ENDPOINTS;
   const endpoints = [...runtimeCandidates.values()].slice(0, maxRuntimeEndpoints);
-  const endpointResults = await mapLimit(endpoints, 8, async (candidate) => {
+  const endpointResults = await mapLimit(endpoints, 16, async (candidate) => {
     if (candidate.method !== 'GET') return { candidate, entry: null as RuntimeEntry | null, fetched: false };
     const existing = ctx.anyByUrl.get(candidate.url);
     if (existing?.ok) {
@@ -4334,7 +4344,7 @@ async function packHtml(
       )
       .slice(0, 48);
     const nestedAssets = new Map<string, ResourceKind>();
-    await mapLimit(dataSeeds, 8, async ([seedUrl]) => {
+    await mapLimit(dataSeeds, 16, async ([seedUrl]) => {
       if (ctx.scannedData.has(seedUrl) || ctx.assetDataUrls.has(seedUrl)) return;
       ctx.scannedData.add(seedUrl);
       const res = await fetchResource(ctx, seedUrl, 'data');
@@ -4697,8 +4707,8 @@ function collectStageProgress(ctx: PackContext): PackProgress[] {
   return out;
 }
 
-const INITIAL_RUN_FETCH_LIMIT = 30;
-const CONTINUE_RUN_FETCH_LIMIT = 24;
+const INITIAL_RUN_FETCH_LIMIT = 480;
+const CONTINUE_RUN_FETCH_LIMIT = 200;
 const MAX_PENDING_ASSETS_PER_CALL = 16;
 
 function rebuildResourceCache(resources: SnapshotCachedResource[]): Map<string, Promise<ResourceResult>> {
