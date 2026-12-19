@@ -278,7 +278,7 @@ async function driveSnapshotPacking(
       }
     }
     let next: SnapshotApiResult | null = null;
-    for (let attempt = 0; attempt < 5 && !next; attempt += 1) {
+    for (let attempt = 0; attempt < 8 && !next; attempt += 1) {
       try {
         if (useStream) {
           const response = await workerFetch('/api/snapshot-continue', {
@@ -309,8 +309,8 @@ async function driveSnapshotPacking(
       } catch {
         next = null;
       }
-      if (!next && attempt < 4) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 300 * (attempt + 1)));
+      if (!next && attempt < 7) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, Math.min(1500, 350 * (attempt + 1))));
       }
     }
     if (!next) break;
@@ -642,10 +642,10 @@ export async function requestSnapshot(
 
   const pending = (async (): Promise<SnapshotResponse> => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 100_000);
+    const timer = window.setTimeout(() => controller.abort(), 150_000);
     try {
       let result: SnapshotApiResult | null = null;
-      for (let attempt = 0; attempt < 3 && !result; attempt += 1) {
+      for (let attempt = 0; attempt < 5 && !result; attempt += 1) {
         try {
           const advancedQuery = mode === 'advanced' ? '&advanced=1' : '';
           const forceQuery = force ? '&force=1' : '';
@@ -672,7 +672,7 @@ export async function requestSnapshot(
         } catch {
           result = null;
         }
-        if (!result && attempt < 2) {
+        if (!result && attempt < 4) {
           await new Promise<void>((resolve) => window.setTimeout(resolve, 600 * (attempt + 1)));
         }
       }

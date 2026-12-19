@@ -33,6 +33,8 @@ export function SnapshotScrollView({
   const frameRef = useRef<HTMLIFrameElement>(null);
   const capturedRef = useRef<CapturedResources>({ assets: {}, scripts: {} });
   const missingQueueRef = useRef<Map<string, string>>(new Map());
+  const missingCacheRef = useRef<Map<string, string>>(new Map());
+  const missingTriedRef = useRef<Set<string>>(new Set());
   const missingTimerRef = useRef<number | null>(null);
   const readyCallbackRef = useRef(onReady);
   const errorCallbackRef = useRef(onError);
@@ -48,6 +50,8 @@ export function SnapshotScrollView({
     setReady(false);
     capturedRef.current = { assets: {}, scripts: {} };
     missingQueueRef.current.clear();
+    missingCacheRef.current.clear();
+    missingTriedRef.current.clear();
     if (missingTimerRef.current !== null) {
       window.clearTimeout(missingTimerRef.current);
       missingTimerRef.current = null;
@@ -76,8 +80,21 @@ export function SnapshotScrollView({
 
     const queueMissing = (url: string, kind: string) => {
       if (!url || snapshot.packMode !== 'advanced') return;
+      const cachedMissing = missingCacheRef.current.get(url);
+      if (cachedMissing) {
+        try {
+          frameRef.current?.contentWindow?.postMessage(
+            { source: 'webmapper-host', type: 'provide-assets', assets: { [url]: cachedMissing } },
+            '*',
+          );
+        } catch {
+          // The frame has moved on.
+        }
+        return;
+      }
+      if (missingTriedRef.current.has(url)) return;
       const queue = missingQueueRef.current;
-      if (queue.size >= 80 || queue.has(url)) return;
+      if (queue.size >= 160 || queue.has(url)) return;
       queue.set(url, kind);
       if (missingTimerRef.current !== null) return;
       missingTimerRef.current = window.setTimeout(() => {
@@ -85,8 +102,8 @@ export function SnapshotScrollView({
         const entries = [...queue.entries()];
         queue.clear();
         void (async () => {
-          for (let index = 0; index < entries.length; index += 8) {
-            const batch = entries.slice(index, index + 8);
+          for (let index = 0; index < entries.length; index += 16) {
+            const batch = entries.slice(index, index + 16);
             try {
               const response = await workerFetch('/api/fetch-assets', {
                 method: 'POST',
@@ -110,7 +127,11 @@ export function SnapshotScrollView({
                 }
               }
               for (const [url, itemKind] of batch) {
-                if (assets[url]) recordCaptured(url, itemKind, assets[url]);
+                missingTriedRef.current.add(url);
+                if (assets[url]) {
+                  missingCacheRef.current.set(url, assets[url]);
+                  recordCaptured(url, itemKind, assets[url]);
+                }
               }
               if (Object.keys(assets).length > 0) {
                 frameRef.current?.contentWindow?.postMessage(

@@ -521,6 +521,8 @@ export function InteractView({
   const frameRef = useRef<HTMLIFrameElement>(null);
   const requestSeqRef = useRef(0);
   const missingQueueRef = useRef<Map<string, string>>(new Map());
+  const missingCacheRef = useRef<Map<string, string>>(new Map());
+  const missingTriedRef = useRef<Set<string>>(new Set());
   const missingTimerRef = useRef<number | null>(null);
   const siteCookiesRef = useRef<Map<string, Map<string, string>>>(new Map());
 
@@ -1193,8 +1195,21 @@ export function InteractView({
         const active = snapshotRef.current;
         if (!missingUrl || !active?.url) return;
         const kind = typeof data.kind === 'string' ? data.kind : 'image';
+        const cachedMissing = missingCacheRef.current.get(missingUrl);
+        if (cachedMissing) {
+          try {
+            frameRef.current?.contentWindow?.postMessage(
+              { source: 'webmapper-host', type: 'provide-assets', assets: { [missingUrl]: cachedMissing } },
+              '*',
+            );
+          } catch {
+            // The frame has moved on.
+          }
+          return;
+        }
+        if (missingTriedRef.current.has(missingUrl)) return;
         const queue = missingQueueRef.current;
-        if (queue.size >= 80 || queue.has(missingUrl)) return;
+        if (queue.size >= 160 || queue.has(missingUrl)) return;
         queue.set(missingUrl, kind);
         if (missingTimerRef.current !== null) return;
         const pageUrl = active.url;
@@ -1210,7 +1225,7 @@ export function InteractView({
             while (entryIndex < entries.length) {
               const [entryUrl, entryKind] = entries[entryIndex];
               const isMedia = entryKind === 'media' || /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(entryUrl);
-              const size = isMedia ? 1 : 6;
+              const size = isMedia ? 1 : 16;
               batches.push(entries.slice(entryIndex, entryIndex + size));
               entryIndex += size;
             }
@@ -1245,8 +1260,12 @@ export function InteractView({
                 }
               }
               for (const [url, itemKind] of batch) {
+                missingTriedRef.current.add(url);
                 const dataUrl = assets[url];
-                if (dataUrl) recordCaptured(pageUrl, url, itemKind, dataUrl);
+                if (dataUrl) {
+                  missingCacheRef.current.set(url, dataUrl);
+                  recordCaptured(pageUrl, url, itemKind, dataUrl);
+                }
               }
               if (Object.keys(assets).length > 0) {
                 frameEl.contentWindow?.postMessage(
@@ -1256,7 +1275,7 @@ export function InteractView({
               }
             }
           })();
-        }, 80);
+        }, 120);
         return;
       }
       if (data.type === 'navigate') {
@@ -1357,6 +1376,8 @@ export function InteractView({
         missingTimerRef.current = null;
       }
       missingQueueRef.current.clear();
+      missingCacheRef.current.clear();
+      missingTriedRef.current.clear();
     };
   }, [navigate, captureRuntimeFile, recordCaptured, openExternalTarget]);
 
