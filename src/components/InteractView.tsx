@@ -881,7 +881,7 @@ export function InteractView({
       }
       if (data.source !== 'webmapper-snapshot-frame') return;
       if (data.type === 'live-request') {
-        const id = typeof data.id === 'number' ? data.id : 0;
+        const id = typeof data.id === 'number' || typeof data.id === 'string' ? data.id : 0;
         const rawUrl = typeof data.url === 'string' ? data.url : '';
         const method = typeof data.method === 'string' ? data.method.toUpperCase() : 'GET';
         const active = snapshotRef.current;
@@ -1001,7 +1001,7 @@ export function InteractView({
         return;
       }
       if (data.type === 'capture-request') {
-        const id = typeof data.id === 'number' ? data.id : 0;
+        const id = typeof data.id === 'number' || typeof data.id === 'string' ? data.id : 0;
         const rawUrl = typeof data.url === 'string' ? data.url : '';
         const kind = typeof data.kind === 'string' ? data.kind : 'data';
         const active = snapshotRef.current;

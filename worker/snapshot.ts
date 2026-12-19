@@ -2109,7 +2109,7 @@ function reportMissingAsset(u){
   missingCount++;
   try{parent.postMessage({source:'webmapper-snapshot-frame',type:'missing-asset',url:u,kind:kind},'*');}catch(e){}
 }
-function scriptUrl(raw){
+function scriptUrl(raw,el){
   if(raw&&typeof raw==='object'){
     try{raw=raw.toString();}catch(e){return raw;}
   }
@@ -2135,23 +2135,78 @@ function scriptUrl(raw){
     if(name&&scriptNameIndex[name]) return WM_SCRIPTS[scriptNameIndex[name]];
   }catch(e){}
   if(WM_ADVANCED){
+    if(el&&el.nodeType===1){ el.__wmLateScript=true; el.__wmLateReady=false; }
     requestCapture(u,'js','GET');
     var lateBoot='(function(){try{if(window.__wmLateScript)window.__wmLateScript('+JSON.stringify(u)+');}catch(e){}})();';
     return 'data:text/javascript,'+encodeURIComponent(lateBoot);
   }
   return 'data:text/javascript,';
 }
+function wmFinishLateScript(el){
+  if(!el||!el.__wmLateScript) return;
+  if(el.__wmLateDone) return;
+  el.__wmLateDone=true;
+  el.__wmLateReady=true;
+  try{
+    if(typeof el.__wmQueuedOnload==='function'){
+      var fn=el.__wmQueuedOnload; el.__wmQueuedOnload=null;
+      fn.call(el,{type:'load',target:el,currentTarget:el});
+    }
+    var q=el.__wmQueuedLoads||[]; el.__wmQueuedLoads=[];
+    for(var i=0;i<q.length;i++){ try{q[i].call(el,{type:'load',target:el,currentTarget:el});}catch(e){} }
+  }catch(e){}
+}
 window.__wmLateScript=function(u){
+  var scriptEl=document.currentScript;
   requestCapture(u,'js','GET').then(function(res){
-    if(!res) return;
-    var data=WM_SCRIPTS[u]||res.dataUrl;
-    if(!data) return;
     try{
-      var parsed=parseDataUrl(data);
-      if(parsed.text) (0,eval)(parsed.text);
-    }catch(e){}
-  });
+      var data=res?(WM_SCRIPTS[u]||res.dataUrl):WM_SCRIPTS[u];
+      if(!data){ try{(window.__wmLateErrors=window.__wmLateErrors||[]).push('no-data '+u+' res='+!!res);}catch(x){} return; }
+      try{
+        var parsed=parseDataUrl(data);
+        if(parsed.text) (0,eval)(parsed.text);
+        else { try{(window.__wmLateErrors=window.__wmLateErrors||[]).push('empty '+u);}catch(x){} }
+      }catch(e){ try{(window.__wmLateErrors=window.__wmLateErrors||[]).push('eval '+u+' '+(e&&e.message));}catch(x){} }
+    } finally {
+      wmFinishLateScript(scriptEl);
+    }
+  },function(){ try{(window.__wmLateErrors=window.__wmLateErrors||[]).push('reject '+u);}catch(x){} wmFinishLateScript(scriptEl); });
 };
+try{
+  if(window.HTMLScriptElement){
+    var wmScriptProto=HTMLScriptElement.prototype;
+    var wmNativeAdd=EventTarget.prototype.addEventListener;
+    wmScriptProto.addEventListener=function(type,fn,opts){
+      if(String(type)==='load'&&typeof fn==='function'){
+        var self=this;
+        var wrapped=function(ev){
+          if(self.__wmLateScript&&!self.__wmLateReady){ (self.__wmQueuedLoads=self.__wmQueuedLoads||[]).push(fn); return; }
+          return fn.call(this,ev);
+        };
+        return wmNativeAdd.call(this,type,wrapped,opts);
+      }
+      return wmNativeAdd.call(this,type,fn,opts);
+    };
+    var wmProto=wmScriptProto, wmOnloadDesc=null;
+    while(wmProto&&!wmOnloadDesc){ wmOnloadDesc=Object.getOwnPropertyDescriptor(wmProto,'onload'); if(!wmOnloadDesc) wmProto=Object.getPrototypeOf(wmProto); }
+    if(wmOnloadDesc&&wmOnloadDesc.set&&wmOnloadDesc.get){
+      Object.defineProperty(wmScriptProto,'onload',{
+        configurable:true, enumerable:true,
+        get:function(){ return this.__wmOnloadFn!=null?this.__wmOnloadFn:wmOnloadDesc.get.call(this); },
+        set:function(fn){
+          var self=this;
+          this.__wmOnloadFn=fn;
+          if(typeof fn!=='function'){ wmOnloadDesc.set.call(this,fn); return; }
+          var wrapped=function(ev){
+            if(self.__wmLateScript&&!self.__wmLateReady){ self.__wmQueuedOnload=fn; return; }
+            return fn.call(this,ev);
+          };
+          wmOnloadDesc.set.call(this,wrapped);
+        }
+      });
+    }
+  }
+}catch(e){}
 function rewriteStyleText(css){
   if(typeof css!=='string'||!css||css.indexOf('url(')<0) return css;
   var out='';
@@ -2215,7 +2270,7 @@ Element.prototype.setAttribute=function(name,value){
     if(attr==='style'){
       value=rewriteStyleText(value);
     } else if(tag==='script' && attr==='src'){
-      value=scriptUrl(value);
+      value=scriptUrl(value,this);
     } else if(tag==='link'){
       if(attr==='href') value=assetUrl(value);
     } else if(attr==='src'||attr==='poster'||attr==='srcset'||((attr==='href'||attr==='xlink:href')&&(tag==='image'||tag==='use'))){
@@ -2229,7 +2284,7 @@ function hookAssetProp(proto,name,rewrite){
   try{
     var desc=Object.getOwnPropertyDescriptor(proto,name);
     if(!desc||!desc.set||!desc.get) return;
-    Object.defineProperty(proto,name,{configurable:true,enumerable:desc.enumerable,get:desc.get,set:function(value){try{return desc.set.call(this,rewrite(value));}catch(e){return desc.set.call(this,value);}}});
+    Object.defineProperty(proto,name,{configurable:true,enumerable:desc.enumerable,get:desc.get,set:function(value){try{return desc.set.call(this,rewrite(value,this));}catch(e){return desc.set.call(this,value);}}});
   }catch(e){}
 }
 hookAssetProp(window.HTMLImageElement&&HTMLImageElement.prototype,'src',assetUrl);
@@ -4079,6 +4134,12 @@ async function packHtml(
     importMap;
   html = injectIntoHead(html, headInjection);
 
+  // Poki game frames run a small domain lock that checks location.hostname
+  // against .poki.com and .poki-gdn.com. A packed frame runs from a blob URL,
+  // where hostname is empty, so the lock redirects the frame to
+  // https://poki.com/sitelock and Chromium blocks it as a framed page. The
+  // game's own debug flag skips that one check while keeping PokiSDK.init.
+  html = html.replace(/var pokiDebug=false/g, 'var pokiDebug=true');
   if (!/^\s*<!doctype/i.test(html)) html = `<!doctype html>${html}`;
   return { html, title: titleText };
 }
