@@ -4472,7 +4472,7 @@ function collectStageProgress(ctx: PackContext): PackProgress[] {
 }
 
 const INITIAL_RUN_FETCH_LIMIT = 30;
-const CONTINUE_RUN_FETCH_LIMIT = 36;
+const CONTINUE_RUN_FETCH_LIMIT = 24;
 const MAX_PENDING_ASSETS_PER_CALL = 16;
 
 function rebuildResourceCache(resources: SnapshotCachedResource[]): Map<string, Promise<ResourceResult>> {

@@ -186,10 +186,6 @@ function pendingResponse(
       }),
       request,
       202,
-      // Pending sessions repeat the same CSS/JS text every round. Compress these
-      // mid-pack replies up to a safe size; final large snapshots stay plain to
-      // avoid the free-plan memory limit.
-      9_000_000,
     );
   })();
 }
