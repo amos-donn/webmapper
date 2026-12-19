@@ -4132,25 +4132,20 @@ async function packHtml(
   // maps after boot. Fetch the chunks so the runtime can serve them as data
   // script URLs while the live network stays blocked.
   const dynamicChunks = collectDynamicScriptChunkUrls(ctx, scriptSources);
-  // Advanced mode loads lazy script chunks after the frame starts. The runtime
-  // asks the host only for the chunks the page actually uses, so unused large
-  // chunks never delay the first paint.
-  if (!ctx.advanced) {
-    await mapLimit(dynamicChunks.scripts, 12, async (chunkUrl) => {
-      if (inlinedClassicUrls.has(chunkUrl)) return;
-      const res = await fetchResource(ctx, chunkUrl, 'js');
-      if (res.ok && res.text !== undefined) {
-        if (inlinedClassicLengths.has(res.text.length)) {
-          for (const source of scriptSources) {
-            if (!source.module && source.code.length === res.text.length && source.code === res.text) return;
-          }
+  await mapLimit(dynamicChunks.scripts, 12, async (chunkUrl) => {
+    if (inlinedClassicUrls.has(chunkUrl)) return;
+    const res = await fetchResource(ctx, chunkUrl, 'js');
+    if (res.ok && res.text !== undefined) {
+      if (inlinedClassicLengths.has(res.text.length)) {
+        for (const source of scriptSources) {
+          if (!source.module && source.code.length === res.text.length && source.code === res.text) return;
         }
-        const token = `wm-pending-script-${ctx.pendingTokens.script++}`;
-        ctx.scriptChunks.set(chunkUrl, token);
-        ctx.pendingAssets.push({ token, url: chunkUrl, kind: 'js' });
       }
-    });
-  }
+      const token = `wm-pending-script-${ctx.pendingTokens.script++}`;
+      ctx.scriptChunks.set(chunkUrl, token);
+      ctx.pendingAssets.push({ token, url: chunkUrl, kind: 'js' });
+    }
+  });
   await mapLimit(dynamicChunks.styles, 6, async (cssUrl) => {
     const res = await fetchResource(ctx, cssUrl, 'css');
     if (res.ok && res.text !== undefined) {
