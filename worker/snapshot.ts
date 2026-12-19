@@ -4132,20 +4132,25 @@ async function packHtml(
   // maps after boot. Fetch the chunks so the runtime can serve them as data
   // script URLs while the live network stays blocked.
   const dynamicChunks = collectDynamicScriptChunkUrls(ctx, scriptSources);
-  await mapLimit(dynamicChunks.scripts, 12, async (chunkUrl) => {
-    if (inlinedClassicUrls.has(chunkUrl)) return;
-    const res = await fetchResource(ctx, chunkUrl, 'js');
-    if (res.ok && res.text !== undefined) {
-      if (inlinedClassicLengths.has(res.text.length)) {
-        for (const source of scriptSources) {
-          if (!source.module && source.code.length === res.text.length && source.code === res.text) return;
+  // Advanced mode loads lazy script chunks after the frame starts. The runtime
+  // asks the host only for the chunks the page actually uses, so unused large
+  // chunks never delay the first paint.
+  if (!ctx.advanced) {
+    await mapLimit(dynamicChunks.scripts, 12, async (chunkUrl) => {
+      if (inlinedClassicUrls.has(chunkUrl)) return;
+      const res = await fetchResource(ctx, chunkUrl, 'js');
+      if (res.ok && res.text !== undefined) {
+        if (inlinedClassicLengths.has(res.text.length)) {
+          for (const source of scriptSources) {
+            if (!source.module && source.code.length === res.text.length && source.code === res.text) return;
+          }
         }
+        const token = `wm-pending-script-${ctx.pendingTokens.script++}`;
+        ctx.scriptChunks.set(chunkUrl, token);
+        ctx.pendingAssets.push({ token, url: chunkUrl, kind: 'js' });
       }
-      const token = `wm-pending-script-${ctx.pendingTokens.script++}`;
-      ctx.scriptChunks.set(chunkUrl, token);
-      ctx.pendingAssets.push({ token, url: chunkUrl, kind: 'js' });
-    }
-  });
+    });
+  }
   await mapLimit(dynamicChunks.styles, 6, async (cssUrl) => {
     const res = await fetchResource(ctx, cssUrl, 'css');
     if (res.ok && res.text !== undefined) {
@@ -4171,33 +4176,28 @@ async function packHtml(
   // Runtime data: serve captured GET responses from the fetch/XHR shim.
   const maxRuntimeEndpoints = ctx.advanced ? ADVANCED_MAX_RUNTIME_ENDPOINTS : MAX_RUNTIME_ENDPOINTS;
   const endpoints = [...runtimeCandidates.values()].slice(0, maxRuntimeEndpoints);
-  // Advanced mode fetches boot data after the frame starts, when a page script
-  // asks for it. This removes up to 48 data downloads from the pre-frame wait.
-  const endpointResults: Array<{ candidate: RuntimeCandidate; entry: RuntimeEntry | null; fetched: boolean }> =
-    ctx.advanced
-      ? []
-      : await mapLimit(endpoints, 16, async (candidate) => {
-          if (candidate.method !== 'GET') return { candidate, entry: null as RuntimeEntry | null, fetched: false };
-          const existing = ctx.anyByUrl.get(candidate.url);
-          if (existing?.ok) {
-            if (existing.text !== undefined) {
-              return { candidate, fetched: true, entry: { status: existing.status || 200, mime: existing.mime || 'text/plain', text: existing.text } };
-            }
-            if (existing.base64) {
-              return { candidate, fetched: true, entry: { status: existing.status || 200, mime: existing.mime || 'application/octet-stream', b64: existing.base64 } };
-            }
-          }
-          const res = await fetchResource(ctx, candidate.url, 'data');
-          if (res.ok) {
-            if (res.text !== undefined) {
-              return { candidate, fetched: true, entry: { status: res.status || 200, mime: res.mime || 'application/json', text: res.text } };
-            }
-            if (res.base64) {
-              return { candidate, fetched: true, entry: { status: res.status || 200, mime: res.mime || 'application/octet-stream', b64: res.base64 } };
-            }
-          }
-          return { candidate, fetched: false, entry: null as RuntimeEntry | null };
-        });
+  const endpointResults = await mapLimit(endpoints, 16, async (candidate) => {
+    if (candidate.method !== 'GET') return { candidate, entry: null as RuntimeEntry | null, fetched: false };
+    const existing = ctx.anyByUrl.get(candidate.url);
+    if (existing?.ok) {
+      if (existing.text !== undefined) {
+        return { candidate, fetched: true, entry: { status: existing.status || 200, mime: existing.mime || 'text/plain', text: existing.text } };
+      }
+      if (existing.base64) {
+        return { candidate, fetched: true, entry: { status: existing.status || 200, mime: existing.mime || 'application/octet-stream', b64: existing.base64 } };
+      }
+    }
+    const res = await fetchResource(ctx, candidate.url, 'data');
+    if (res.ok) {
+      if (res.text !== undefined) {
+        return { candidate, fetched: true, entry: { status: res.status || 200, mime: res.mime || 'application/json', text: res.text } };
+      }
+      if (res.base64) {
+        return { candidate, fetched: true, entry: { status: res.status || 200, mime: res.mime || 'application/octet-stream', b64: res.base64 } };
+      }
+    }
+    return { candidate, fetched: false, entry: null as RuntimeEntry | null };
+  });
   let runtimeChars = 0;
   const runtimeCharCap = ctx.advanced ? 2_500_000 : 1_200_000;
   for (const item of endpointResults) {
