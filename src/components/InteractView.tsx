@@ -1756,7 +1756,7 @@ export function InteractView({
                 key={`${frameNonce}-${shownUrl}`}
                 className="interact-frame"
                 title={`Offline snapshot of ${shownTitle}`}
-                sandbox="allow-scripts allow-same-origin"
+                sandbox="allow-scripts allow-same-origin allow-forms"
                 referrerPolicy="no-referrer"
                 src={frameShellUrl(shownUrl, frameNonce)}
                 data-interact-frame="true"

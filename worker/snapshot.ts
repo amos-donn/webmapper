@@ -2068,7 +2068,33 @@ document.addEventListener('click',function(e){
   }
   reportBlocked(target||raw,'GET','link');
 },true);
-document.addEventListener('submit',function(e){e.preventDefault();},true);
+document.addEventListener('submit',function(e){
+  e.preventDefault();
+  if(scrollOnly||!WM_ADVANCED) return;
+  try{
+    var form=e.target;
+    if(!form||String(form.tagName||'').toLowerCase()!=='form') return;
+    var rawAction=form.getAttribute('action')||PAGE_URL;
+    if(/^javascript:/i.test(rawAction)) return;
+    var method=String(form.getAttribute('method')||'GET').toUpperCase();
+    var params=new URLSearchParams();
+    var fd=new FormData(form);
+    fd.forEach(function(v,k){ if(typeof v==='string') params.append(k,v); });
+    var target=absoluteUrl(rawAction)||PAGE_URL;
+    if(method==='GET'){
+      var qs=params.toString();
+      if(qs) target+=(target.indexOf('?')>=0?'&':'?')+qs;
+      try{parent.postMessage({source:'webmapper-snapshot-frame',type:'navigate',url:target,title:''},'*');}catch(err){}
+      return;
+    }
+    if(method!=='POST') method='POST';
+    requestLive(target,method,{'content-type':'application/x-www-form-urlencoded'},params.toString()).then(function(live){
+      if(!live){ reportBlocked(target,method,'form'); return; }
+      var finalUrl=live.url||target;
+      try{parent.postMessage({source:'webmapper-snapshot-frame',type:'navigate',url:finalUrl,title:''},'*');}catch(err){}
+    });
+  }catch(err){}
+},true);
 try{Object.defineProperty(Document.prototype,'baseURI',{configurable:true,get:function(){return PAGE_URL;}});}catch(e){}
 try{
   ['pushState','replaceState'].forEach(function(method){
@@ -2162,11 +2188,21 @@ window.__wmLateScript=function(u){
     try{
       var data=res?(WM_SCRIPTS[u]||res.dataUrl):WM_SCRIPTS[u];
       if(!data){ try{(window.__wmLateErrors=window.__wmLateErrors||[]).push('no-data '+u+' res='+!!res);}catch(x){} return; }
+      // Webpack chunks read document.currentScript.src to find their public
+      // path. Eval has no current script, so present the original URL while
+      // the chunk runs.
+      var wmCurDesc=null;
+      try{wmCurDesc=Object.getOwnPropertyDescriptor(Document.prototype,'currentScript');}catch(e){}
+      var wmFakeScript={tagName:'SCRIPT',src:u,getAttribute:function(n){return String(n).toLowerCase()==='src'?u:null;}};
+      try{Object.defineProperty(Document.prototype,'currentScript',{configurable:true,get:function(){return wmFakeScript;}});}catch(e){}
       try{
         var parsed=parseDataUrl(data);
         if(parsed.text) (0,eval)(parsed.text);
         else { try{(window.__wmLateErrors=window.__wmLateErrors||[]).push('empty '+u);}catch(x){} }
       }catch(e){ try{(window.__wmLateErrors=window.__wmLateErrors||[]).push('eval '+u+' '+(e&&e.message));}catch(x){} }
+      finally{
+        try{ if(wmCurDesc) Object.defineProperty(Document.prototype,'currentScript',wmCurDesc); else delete Document.prototype.currentScript; }catch(e){}
+      }
     } finally {
       wmFinishLateScript(scriptEl);
     }
