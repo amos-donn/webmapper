@@ -950,6 +950,11 @@ function collectScriptAssetRefs(
 ): void {
   const cap = ctx.advanced ? 300 : 140;
   if (!code || refs.size >= cap) return;
+  // Large vendor bundles can be several megabytes. Scan their head and tail;
+  // app asset paths live near the entry code and manifest table, not deep in
+  // minified library bodies.
+  const scanCode =
+    code.length <= 1_200_000 ? code : `${code.slice(0, 600_000)}\n${code.slice(-600_000)}`;
   const ext = ctx.advanced
     ? 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|json|html?|wasm|txt|xml|csv|geojson|css'
     : 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|css';
@@ -958,7 +963,7 @@ function collectScriptAssetRefs(
     "gi",
   );
   let match: RegExpExecArray | null;
-  while ((match = re.exec(code)) !== null && refs.size < cap) {
+  while ((match = re.exec(scanCode)) !== null && refs.size < cap) {
     const raw = match[1];
     if (!raw || raw.length > 360) continue;
     if (/^(?:data:|blob:|about:|javascript:|#)/i.test(raw)) continue;

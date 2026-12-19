@@ -230,6 +230,17 @@ export interface MapPageOptions {
   cookies?: string;
 }
 
+function domainSwitchHost(html: string, current: URL): string | null {
+  if (html.length > 20_000 || !/Redirecting to/i.test(html)) return null;
+  const action = /<form[^>]+action\s*=\s*["']([^"']+)["']/i.exec(html)?.[1] ?? '';
+  if (!/domain[_-]?switch|handoff/i.test(action)) return null;
+  const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  const host = /Redirecting to\s+([a-z0-9.-]+\.[a-z]{2,})/i.exec(text)?.[1]?.toLowerCase() ?? '';
+  if (!host || host === current.hostname.toLowerCase()) return null;
+  if (!isPublicHost(host)) return null;
+  return host;
+}
+
 export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Promise<PageResponse> {
   const checked = validateUrl(rawUrl);
   if (!checked) {
@@ -411,6 +422,16 @@ export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Pro
 
     const html = decodeHtml(buffer, contentType).replace(/\0/g, '');
     const seemsHtml = /<[a-z!/]/i.test(html);
+    // Some sites answer with a small handoff form that posts to their
+    // regional domain. Follow that domain on the same path instead of packing
+    // only the hidden redirect form.
+    const switchHost = seemsHtml ? domainSwitchHost(html, current) : null;
+    if (switchHost && hop < MAX_REDIRECTS) {
+      const next = new URL(current.href);
+      next.hostname = switchHost;
+      current = next;
+      continue;
+    }
 
     if (!seemsHtml) {
       return fail(
