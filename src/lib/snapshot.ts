@@ -41,9 +41,8 @@ const ASSET_BATCH_CONCURRENCY = 8;
 // group more images/scripts per call to cut round trips on heavy pages.
 function assetBatchLimit(kind: string): number {
   if (kind === 'data') return 1;
-  if (kind === 'css' || kind === 'js') return 6;
-  if (kind === 'image') return 12;
-  return 8;
+  // The Worker accepts up to 16 assets per call; fill each call by kind.
+  return 16;
 }
 const SNAPSHOT_MEMORY_TTL_MS = 5 * 60 * 1000;
 
@@ -402,20 +401,27 @@ function openAssetDb(): Promise<IDBDatabase | null> {
   });
 }
 
-async function readCachedAsset(db: IDBDatabase | null, url: string): Promise<string | null> {
-  if (!db) return null;
+async function readCachedAssetMap(db: IDBDatabase | null): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!db) return out;
   return new Promise((resolve) => {
     try {
-      const request = db.transaction(ASSET_DB_STORE, 'readonly').objectStore(ASSET_DB_STORE).get(url);
+      const request = db.transaction(ASSET_DB_STORE, 'readonly').objectStore(ASSET_DB_STORE).openCursor();
       request.onsuccess = () => {
-        const value = request.result as { dataUrl?: unknown; at?: unknown } | undefined;
+        const cursor = request.result;
+        if (!cursor) {
+          resolve(out);
+          return;
+        }
+        const value = cursor.value as { dataUrl?: unknown; at?: unknown } | undefined;
         if (value && typeof value.dataUrl === 'string' && typeof value.at === 'number' && Date.now() - value.at < ASSET_CACHE_TTL_MS) {
-          resolve(value.dataUrl);
-        } else resolve(null);
+          out.set(String(cursor.key), value.dataUrl);
+        }
+        cursor.continue();
       };
-      request.onerror = () => resolve(null);
+      request.onerror = () => resolve(out);
     } catch {
-      resolve(null);
+      resolve(out);
     }
   });
 }
@@ -452,8 +458,9 @@ async function hydratePendingAssets(
   if (total > 0) onProgress?.({ stage: 'assets', done: 0, total });
   const dataByUrl = new Map<string, string>();
   const db = await openAssetDb();
+  const cachedAssets = await readCachedAssetMap(db);
   for (const asset of wanted) {
-    const cached = await readCachedAsset(db, asset.url);
+    const cached = cachedAssets.get(asset.url);
     if (cached) {
       dataByUrl.set(asset.url, cached);
       processed += 1;
@@ -461,20 +468,20 @@ async function hydratePendingAssets(
   }
   if (processed > 0) onProgress?.({ stage: 'assets', done: processed, total });
   const missing = wanted.filter((asset) => !dataByUrl.has(asset.url));
+  // Group by kind so mixed pending lists do not turn into many one-item calls.
   const batches: PendingAsset[][] = [];
-  let assetIndex = 0;
-  while (assetIndex < missing.length) {
-    const limit = assetBatchLimit(missing[assetIndex].kind);
-    const batch: PendingAsset[] = [];
-    while (
-      assetIndex < missing.length &&
-      batch.length < limit &&
-      assetBatchLimit(missing[assetIndex].kind) === limit
-    ) {
-      batch.push(missing[assetIndex]);
-      assetIndex += 1;
+  const kindOrder = ['image', 'font', 'icon', 'css', 'js', 'media', 'data'];
+  for (const kind of kindOrder) {
+    const ofKind = missing.filter((asset) => asset.kind === kind);
+    if (ofKind.length === 0) continue;
+    const limit = assetBatchLimit(kind);
+    for (let index = 0; index < ofKind.length; index += limit) {
+      batches.push(ofKind.slice(index, index + limit));
     }
-    batches.push(batch);
+  }
+  const other = missing.filter((asset) => !kindOrder.includes(asset.kind));
+  for (let index = 0; index < other.length; index += 16) {
+    batches.push(other.slice(index, index + 16));
   }
   for (let index = 0; index < batches.length; index += ASSET_BATCH_CONCURRENCY) {
     const group = batches.slice(index, index + ASSET_BATCH_CONCURRENCY);

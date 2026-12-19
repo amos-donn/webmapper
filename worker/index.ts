@@ -61,7 +61,7 @@ function json(data: unknown, status = 200): Response {
 
 // Large final snapshots can cross edge response-size limits. Compress big JSON
 // bodies so they stay small on the wire; browsers and fetch decode them normally.
-async function jsonTextMaybeGzip(text: string, request: Request, status = 200): Promise<Response> {
+async function jsonTextMaybeGzip(text: string, request: Request, status = 200, gzipMaxChars = 300_000): Promise<Response> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -72,7 +72,7 @@ async function jsonTextMaybeGzip(text: string, request: Request, status = 200): 
   // and memory pressure that hit the free-plan limits on big pages.
   if (
     text.length > 20_000 &&
-    text.length <= 300_000 &&
+    text.length <= gzipMaxChars &&
     /\bgzip\b/i.test(request.headers.get('accept-encoding') ?? '')
   ) {
     try {
@@ -186,6 +186,10 @@ function pendingResponse(
       }),
       request,
       202,
+      // Pending sessions repeat the same CSS/JS text every round. Compress these
+      // mid-pack replies up to a safe size; final large snapshots stay plain to
+      // avoid the free-plan memory limit.
+      9_000_000,
     );
   })();
 }
