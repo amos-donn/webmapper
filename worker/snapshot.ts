@@ -2417,6 +2417,12 @@ function wmFinishLateScript(el){
     for(var i=0;i<q.length;i++){ try{q[i].call(el,{type:'load',target:el,currentTarget:el});}catch(e){} }
   }catch(e){}
 }
+window.__wmCurrentScriptEl=function(src,attr){
+  var s=document.createElement('script');
+  s.setAttribute('src',attr||src);
+  try{Object.defineProperty(s,'src',{configurable:true,enumerable:true,value:src});}catch(e){}
+  return s;
+};
 window.__wmLateScript=function(u){
   var scriptEl=document.currentScript;
   requestCapture(u,'js','GET').then(function(res){
@@ -2428,7 +2434,9 @@ window.__wmLateScript=function(u){
       // the chunk runs.
       var wmCurDesc=null;
       try{wmCurDesc=Object.getOwnPropertyDescriptor(Document.prototype,'currentScript');}catch(e){}
-      var wmFakeScript={tagName:'SCRIPT',src:u,getAttribute:function(n){return String(n).toLowerCase()==='src'?u:null;}};
+      var wmAttr=u;
+      try{var wmParsedUrl=new URL(u);wmAttr=wmParsedUrl.pathname+wmParsedUrl.search;}catch(e){}
+      var wmFakeScript=window.__wmCurrentScriptEl(u,wmAttr);
       try{Object.defineProperty(Document.prototype,'currentScript',{configurable:true,get:function(){return wmFakeScript;}});}catch(e){}
       try{
         var parsed=parseDataUrl(data);
@@ -3903,7 +3911,7 @@ async function packHtml(
           } catch {
             // Keep the raw URL if parsing fails.
           }
-          const fakeCurrent = `({src:${JSON.stringify(scriptUrl)},getAttribute:function(n){return String(n).toLowerCase()==='src'?${JSON.stringify(scriptAttr)}:null},dataset:{},tagName:'SCRIPT'})`;
+          const fakeCurrent = `window.__wmCurrentScriptEl(${JSON.stringify(scriptUrl)},${JSON.stringify(scriptAttr)})`;
           inlineCode = inlineCode.replace(/document\s*(?:\?\.|\.)\s*currentScript\b/g, fakeCurrent);
         }
         const wasDeferred = script.hasAttribute('defer') || script.hasAttribute('async');

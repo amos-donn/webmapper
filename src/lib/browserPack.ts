@@ -25,7 +25,7 @@ function installProxyFetch(): void {
     const headers = new Headers(init?.headers ?? undefined);
     const kind = headers.get('x-wm-kind') ?? '';
     const referer = headers.get('referer') ?? '';
-    return fetch(workerUrl('/api/proxy'), {
+    const response = await fetch(workerUrl('/api/proxy'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -37,6 +37,16 @@ function installProxyFetch(): void {
         cookies: activeCookies,
       }),
       signal: init?.signal ?? undefined,
+    });
+    const upstreamHeader = response.headers.get('x-wm-upstream-status');
+    if (upstreamHeader === null) return response;
+    const upstreamStatus = Number(upstreamHeader);
+    if (!Number.isFinite(upstreamStatus) || upstreamStatus < 200 || upstreamStatus === response.status) return response;
+    const nullBody = upstreamStatus === 204 || upstreamStatus === 205 || upstreamStatus === 304;
+    return new Response(nullBody ? null : response.body, {
+      status: upstreamStatus,
+      statusText: response.statusText,
+      headers: response.headers,
     });
   });
 }

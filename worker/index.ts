@@ -42,7 +42,7 @@ function corsHeaders(request: Request): Record<string, string> {
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding, X-WM-Cookies',
-    'Access-Control-Expose-Headers': 'X-WM-Gzip, Content-Encoding, X-WM-Final-Url, X-WM-Title, X-WM-Host',
+    'Access-Control-Expose-Headers': 'X-WM-Gzip, Content-Encoding, X-WM-Final-Url, X-WM-Title, X-WM-Host, X-WM-Upstream-Status',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -586,12 +586,12 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream',
           'Cache-Control': 'no-store',
           'X-WM-Final-Url': encodeURIComponent(upstream.url || target),
+          'X-WM-Upstream-Status': String(upstream.status),
         };
         const length = upstream.headers.get('content-length');
         if (length) responseHeaders['Content-Length'] = length;
         return new Response(upstream.body, {
-          status: upstream.status,
-          statusText: upstream.statusText,
+          status: 200,
           headers: responseHeaders,
         });
       } catch {

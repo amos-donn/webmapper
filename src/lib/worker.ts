@@ -65,6 +65,8 @@ async function proxyAssetDataUrl(
       signal: signal ?? undefined,
     });
     if (!response.ok) return undefined;
+    const upstreamStatus = Number(response.headers.get('x-wm-upstream-status') || '200');
+    if (Number.isFinite(upstreamStatus) && upstreamStatus >= 400) return undefined;
     let mime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     if (!mime || mime === 'application/octet-stream') mime = mimeFromUrl(resolved);
     const blob = await response.blob();
