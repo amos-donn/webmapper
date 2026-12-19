@@ -42,8 +42,9 @@ const ASSET_BATCH_CONCURRENCY = 8;
 // group more images/scripts per call to cut round trips on heavy pages.
 function assetBatchLimit(kind: string): number {
   if (kind === 'data') return 1;
-  // The Worker accepts up to 16 assets per call; fill each call by kind.
-  return 16;
+  // Netlify caps streamed responses at 20 MB. Four 3.5 MB assets stay below
+  // that cap after base64 encoding, which adds about one third in size.
+  return 4;
 }
 const SNAPSHOT_MEMORY_TTL_MS = 5 * 60 * 1000;
 

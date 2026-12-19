@@ -137,8 +137,8 @@ export function SnapshotScrollView({
         const entries = [...queue.entries()];
         queue.clear();
         void (async () => {
-          for (let index = 0; index < entries.length; index += 16) {
-            const batch = entries.slice(index, index + 16);
+          for (let index = 0; index < entries.length; index += 4) {
+            const batch = entries.slice(index, index + 4);
             try {
               const response = await workerFetch('/api/fetch-assets', {
                 method: 'POST',

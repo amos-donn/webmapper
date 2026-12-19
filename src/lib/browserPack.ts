@@ -5,7 +5,7 @@ import {
   startSnapshotFromHtml,
   type SnapshotPackRun,
 } from '../../worker/snapshot';
-import { workerFetch, workerUrl } from './worker';
+import { workerFetch } from './worker';
 
 type ProgressListener = (progress: PackProgress) => void;
 
@@ -25,7 +25,7 @@ function installProxyFetch(): void {
     const headers = new Headers(init?.headers ?? undefined);
     const kind = headers.get('x-wm-kind') ?? '';
     const referer = headers.get('referer') ?? '';
-    const response = await fetch(workerUrl('/api/proxy'), {
+    const response = await workerFetch('/api/proxy', {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',

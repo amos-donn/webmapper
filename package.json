@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
     "build": "tsc --noEmit && vite build && node scripts/build-worker.mjs",
+    "build:netlify": "node scripts/build-netlify.mjs",
     "typecheck": "tsc --noEmit",
     "preview:worker": "wrangler dev --config wrangler.jsonc --port 8787",
     "deploy:worker": "wrangler deploy --config wrangler.worker.jsonc"

@@ -3,11 +3,14 @@ const configuredBase = String(import.meta.env.VITE_WORKER_URL ?? '')
   .replace(/\/+$/, '');
 
 // GitHub Pages has no server routes, so production builds call the standalone
-// Cloudflare Worker. Local development keeps relative /api paths through Vite's
-// proxy unless VITE_WORKER_URL is set explicitly.
+// Netlify Functions API. Local development keeps relative /api paths through
+// Vite's proxy unless VITE_WORKER_URL is set explicitly.
 export const WORKER_BASE =
   configuredBase ||
-  (import.meta.env.DEV ? '' : 'https://webmapper-api.amos-donn.workers.dev');
+  (import.meta.env.DEV ? '' : 'https://webmapper-api-amos-donn.netlify.app');
+
+const CLOUDFLARE_DAILY_LIMIT_MESSAGE =
+  'Cloudflare has reached its daily request limit, so Webmapper cannot reach its page reader right now. Wait until 00:00 UTC or open the live page in your browser.';
 
 export function workerUrl(path: string): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;
@@ -56,7 +59,7 @@ async function proxyAssetDataUrl(
   }
   if (!/^https?:/i.test(resolved)) return undefined;
   try {
-    const response = await fetch(workerUrl('/api/proxy'), {
+    const response = await workerFetch('/api/proxy', {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -120,10 +123,40 @@ async function fetchAssetsInBrowser(init: RequestInit): Promise<Response> {
   });
 }
 
-/** Call the Worker and allow Cloudflare's workers.dev clearance cookie when needed. */
-export function workerFetch(path: string, init: RequestInit = {}): Promise<Response> {
+async function cloudflareLimitResponse(response: Response): Promise<Response> {
+  if (response.status !== 429) return response;
+  let isLimit = false;
+  try {
+    const text = await response.clone().text();
+    isLimit = /error code:\s*1027\b/i.test(text) || /\b1027\b/.test(text);
+  } catch {
+    isLimit = false;
+  }
+  if (!isLimit) return response;
+  return new Response(
+    JSON.stringify({
+      ok: false,
+      code: 'worker',
+      error: 'cloudflare-daily-limit',
+      message: CLOUDFLARE_DAILY_LIMIT_MESSAGE,
+      url: '',
+    }),
+    {
+      status: 429,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    },
+  );
+}
+
+/** Call the API and turn a Cloudflare daily-limit page into a clear message. */
+export async function workerFetch(path: string, init: RequestInit = {}): Promise<Response> {
   if (path.startsWith('/api/fetch-assets') && (init.method ?? 'GET').toUpperCase() === 'POST') {
     return fetchAssetsInBrowser(init);
   }
-  return fetch(workerUrl(path), { credentials: 'include', ...init });
+  const response = await fetch(workerUrl(path), { credentials: 'include', ...init });
+  return cloudflareLimitResponse(response);
 }

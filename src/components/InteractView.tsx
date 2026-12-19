@@ -1255,7 +1255,7 @@ export function InteractView({
             while (entryIndex < entries.length) {
               const [entryUrl, entryKind] = entries[entryIndex];
               const isMedia = entryKind === 'media' || /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(entryUrl);
-              const size = isMedia ? 1 : 16;
+              const size = isMedia ? 1 : 4;
               batches.push(entries.slice(entryIndex, entryIndex + size));
               entryIndex += size;
             }
