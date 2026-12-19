@@ -1,6 +1,7 @@
 import type {
   PackProgress,
   PackStage,
+  PageData,
   PageFailure,
   PageResponse,
   SnapshotResponse,
@@ -14,12 +15,15 @@ import {
   fetchLiveApi,
   fetchPendingAssets,
   packFrameSnapshot,
+  setMapPageLoader,
   startSnapshotFromHtml,
   startSnapshotPack,
   type SnapshotCachedResource,
   type SnapshotPackRun,
   type SnapshotTextSession,
 } from './snapshot';
+
+setMapPageLoader(mapPage);
 
 interface AssetFetcher {
   fetch(request: Request): Promise<Response>;
@@ -38,7 +42,7 @@ function corsHeaders(request: Request): Record<string, string> {
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding, X-WM-Cookies',
-    'Access-Control-Expose-Headers': 'X-WM-Gzip, Content-Encoding',
+    'Access-Control-Expose-Headers': 'X-WM-Gzip, Content-Encoding, X-WM-Final-Url, X-WM-Title, X-WM-Host',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -496,6 +500,103 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       const cacheKey = `${ignoreRobots ? 'ignore-robots:' : ''}${canonicalUrlKey(target.trim())}`;
       const cached = await cachedPage(cacheKey, target, ignoreRobots);
       return jsonText(cached.json);
+    }
+
+    if (url.pathname === '/api/pack-source') {
+      if (request.method !== 'GET') {
+        return json({ ok: false, error: 'Method not allowed' }, 405);
+      }
+      const target = (url.searchParams.get('url') ?? '').trim();
+      if (!target || target.length > 2048) return badRequest('Add a web address to pack.', target.slice(0, 300));
+      const ignoreRobots = url.searchParams.get('ignoreRobots') === '1';
+      const cookies = (request.headers.get('x-wm-cookies') ?? '').trim().slice(0, 4000);
+      const result = await mapPage(target, { captureSource: true, skipExtract: true, ignoreRobots, cookies });
+      if (!result.ok) return json(result, 422);
+      const page = result.page as PageData & { sourceHtml?: string };
+      if (!page.sourceHtml) {
+        return json({ ok: false, code: 'unpackable', message: 'Webmapper could not keep a copy of this page to pack into a snapshot.', url: target }, 422);
+      }
+      return new Response(page.sourceHtml, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-WM-Final-Url': encodeURIComponent(page.url || target),
+          'X-WM-Title': encodeURIComponent(page.title || ''),
+          'X-WM-Host': encodeURIComponent(page.host || ''),
+        },
+      });
+    }
+
+    if (url.pathname === '/api/proxy') {
+      if (request.method !== 'POST') {
+        return json({ ok: false, error: 'Method not allowed' }, 405);
+      }
+      let body: { url?: unknown; pageUrl?: unknown; kind?: unknown; cookies?: unknown };
+      try {
+        const raw = await request.text();
+        if (raw.length > 12_000) return json({ ok: false, error: 'too-large' }, 413);
+        body = JSON.parse(raw) as { url?: unknown; pageUrl?: unknown; kind?: unknown; cookies?: unknown };
+      } catch {
+        return json({ ok: false, error: 'invalid' }, 400);
+      }
+      const target = typeof body.url === 'string' ? body.url.trim() : '';
+      if (!target || target.length > 4096) return json({ ok: false, error: 'invalid-url' }, 400);
+      let parsed: URL;
+      try {
+        parsed = new URL(target);
+      } catch {
+        return json({ ok: false, error: 'invalid-url' }, 400);
+      }
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !isPublicHost(parsed.hostname)) {
+        return json({ ok: false, error: 'invalid-url' }, 400);
+      }
+      const pageUrl = typeof body.pageUrl === 'string' ? body.pageUrl.trim() : '';
+      const referer = pageUrl ? normalizeInputUrl(pageUrl) : null;
+      const kind = typeof body.kind === 'string' ? body.kind.toLowerCase() : '';
+      const accept =
+        kind === 'css'
+          ? 'text/css,*/*;q=0.1'
+          : kind === 'js'
+            ? '*/*'
+            : kind === 'image' || kind === 'icon'
+              ? 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+              : kind === 'font'
+                ? 'font/woff2,font/woff,font/ttf,*/*;q=0.5'
+                : kind === 'data'
+                  ? 'application/json,text/plain,application/xml,*/*;q=0.5'
+                  : '*/*';
+      const headers: Record<string, string> = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: accept,
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Cache-Control': 'no-cache',
+      };
+      if (referer) headers.Referer = referer;
+      const cookies = typeof body.cookies === 'string' ? body.cookies.trim().slice(0, 4000) : '';
+      if (cookies) headers.Cookie = cookies;
+      try {
+        const upstream = await fetch(target, {
+          method: 'GET',
+          redirect: 'follow',
+          headers,
+          signal: AbortSignal.timeout(20_000),
+        });
+        const responseHeaders: Record<string, string> = {
+          'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream',
+          'Cache-Control': 'no-store',
+          'X-WM-Final-Url': encodeURIComponent(upstream.url || target),
+        };
+        const length = upstream.headers.get('content-length');
+        if (length) responseHeaders['Content-Length'] = length;
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: responseHeaders,
+        });
+      } catch {
+        return json({ ok: false, error: 'fetch-error' }, 502);
+      }
     }
 
     if (url.pathname === '/api/snapshot') {

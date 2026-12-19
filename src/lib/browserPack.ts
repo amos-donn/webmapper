@@ -1,0 +1,166 @@
+import type { PackProgress, SnapshotFailure, SnapshotResponse } from '../../shared/types';
+import {
+  continueSnapshotPack,
+  setPackFetch,
+  startSnapshotFromHtml,
+  type SnapshotPackRun,
+} from '../../worker/snapshot';
+import { workerFetch, workerUrl } from './worker';
+
+type ProgressListener = (progress: PackProgress) => void;
+
+let installed = false;
+let activeCookies = '';
+
+function installProxyFetch(): void {
+  if (installed) return;
+  installed = true;
+  setPackFetch(async (input, init) => {
+    const target =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const headers = new Headers(init?.headers ?? undefined);
+    const kind = headers.get('x-wm-kind') ?? '';
+    const referer = headers.get('referer') ?? '';
+    return fetch(workerUrl('/api/proxy'), {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Accept: '*/*' },
+      body: JSON.stringify({
+        url: target,
+        pageUrl: referer,
+        kind,
+        cookies: activeCookies,
+      }),
+      signal: init?.signal ?? undefined,
+    });
+  });
+}
+
+function decodeHeader(value: string | null): string {
+  if (!value) return '';
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export interface PackSourceOk {
+  ok: true;
+  html: string;
+  finalUrl: string;
+  title: string;
+  host: string;
+}
+
+export interface PackSourceFailure {
+  ok: false;
+  response: SnapshotFailure;
+}
+
+export type PackSourceResult = PackSourceOk | PackSourceFailure;
+
+export async function fetchPackSource(
+  url: string,
+  ignoreRobots: boolean,
+  cookies: string,
+  signal: AbortSignal,
+): Promise<PackSourceResult> {
+  const query = `?url=${encodeURIComponent(url)}${ignoreRobots ? '&ignoreRobots=1' : ''}`;
+  const headers: Record<string, string> = { Accept: 'text/html, application/json' };
+  if (cookies) headers['X-WM-Cookies'] = cookies;
+  const response = await workerFetch(`/api/pack-source${query}`, {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+    signal,
+  });
+  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+  if (!response.ok || contentType.includes('application/json')) {
+    let data: unknown = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (data && typeof data === 'object' && 'ok' in data) {
+      return { ok: false, response: data as SnapshotFailure };
+    }
+    return {
+      ok: false,
+      response: {
+        ok: false,
+        code: 'network',
+        message: 'Webmapper could not read this page. Try again or open the live page.',
+        url,
+      },
+    };
+  }
+  const html = await response.text();
+  const finalUrl = decodeHeader(response.headers.get('x-wm-final-url')) || url;
+  const title = decodeHeader(response.headers.get('x-wm-title'));
+  const host = decodeHeader(response.headers.get('x-wm-host'));
+  if (!html) {
+    return {
+      ok: false,
+      response: {
+        ok: false,
+        code: 'unpackable',
+        message: 'Webmapper could not keep a copy of this page to pack into a snapshot.',
+        url: finalUrl,
+      },
+    };
+  }
+  return { ok: true, html, finalUrl, title, host };
+}
+
+export async function packHtmlInBrowser(
+  html: string,
+  finalUrl: string,
+  requestedUrl: string,
+  advanced: boolean,
+  cookies: string,
+  onProgress?: ProgressListener,
+): Promise<SnapshotResponse> {
+  installProxyFetch();
+  activeCookies = cookies;
+  try {
+    let run: SnapshotPackRun = await startSnapshotFromHtml(
+      html,
+      finalUrl,
+      requestedUrl,
+      advanced,
+      onProgress,
+      480,
+      90_000,
+    );
+    let rounds = 0;
+    while (run.status === 'pending' && rounds < 24) {
+      run = await continueSnapshotPack(run.session, onProgress);
+      rounds += 1;
+    }
+    if (run.status === 'pending') {
+      return {
+        ok: false,
+        code: 'network',
+        message: 'Webmapper could not finish packing this page. Try again or use the static reader.',
+        url: requestedUrl,
+      };
+    }
+    return run.response;
+  } catch {
+    return {
+      ok: false,
+      code: 'network',
+      message: 'Webmapper could not pack this page in your browser. Try again or open the live page.',
+      url: requestedUrl,
+    };
+  } finally {
+    activeCookies = '';
+  }
+}

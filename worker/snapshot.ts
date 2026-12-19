@@ -1,6 +1,7 @@
 import { HTMLElement, parse } from 'node-html-parser';
 import type {
   PageData,
+  PageResponse,
   PageSnapshot,
   SnapshotErrorCode,
   SnapshotFailure,
@@ -12,8 +13,31 @@ import type {
 } from '../shared/types';
 import { canonicalUrlKey, siteDomain } from '../shared/url';
 import { isPublicHost } from './host';
-import { USER_AGENT } from './robots';
-import { mapPage } from './fetch-page';
+
+const USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+export interface MapPageOptionsLike {
+  captureSource?: boolean;
+  skipExtract?: boolean;
+  ignoreRobots?: boolean;
+  cookies?: string;
+}
+
+export type MapPageLoader = (rawUrl: string, options?: MapPageOptionsLike) => Promise<PageResponse>;
+
+let mapPageLoader: MapPageLoader | null = null;
+let packFetchImpl: typeof fetch | null = null;
+
+/** Worker entry point registers the server page loader here. */
+export function setMapPageLoader(loader: MapPageLoader | null): void {
+  mapPageLoader = loader;
+}
+
+/** Browser packer registers its Worker-proxy fetch here. */
+export function setPackFetch(fn: typeof fetch | null): void {
+  packFetchImpl = fn;
+}
 
 const MAX_SNAPSHOT_CHARS = 42_000_000;
 const MAX_RAW_BYTES = 36_000_000;
@@ -466,17 +490,19 @@ async function fetchResource(
     let response: Response | null = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const next = await fetch(url, {
+        const fetchHeaders: Record<string, string> = {
+          'User-Agent': USER_AGENT,
+          Accept: acceptFor(kind),
+          'Accept-Language': 'en-US,en;q=0.9',
+          'Cache-Control': 'no-cache',
+          Referer: ctx.pageUrl,
+        };
+        if (packFetchImpl) fetchHeaders['X-WM-Kind'] = kind;
+        const next = await (packFetchImpl || fetch)(url, {
           method: 'GET',
           redirect: 'follow',
-          headers: {
-            'User-Agent': USER_AGENT,
-            Accept: acceptFor(kind),
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Cache-Control': 'no-cache',
-            Referer: ctx.pageUrl,
-          },
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          headers: fetchHeaders,
+          signal: AbortSignal.timeout(packFetchImpl ? 20_000 : FETCH_TIMEOUT_MS),
         });
         if ((next.status === 502 || next.status === 503 || next.status === 504) && attempt === 0) {
           try {
@@ -537,7 +563,15 @@ async function fetchResource(
 
     const headerMime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     const mime = headerMime && headerMime !== 'application/octet-stream' ? headerMime : extensionMime(url) || 'application/octet-stream';
-    const finalUrl = response.url || url;
+    const rawFinalUrl = response.headers.get('x-wm-final-url');
+    let finalUrl = response.url || url;
+    if (rawFinalUrl) {
+      try {
+        finalUrl = decodeURIComponent(rawFinalUrl);
+      } catch {
+        finalUrl = rawFinalUrl;
+      }
+    }
     const textual =
       kind === 'css' || kind === 'js' || TEXT_MIME_RE.test(mime) || (kind === 'data' && /json|text|xml|csv|javascript/i.test(mime));
 
@@ -768,6 +802,15 @@ function scanRuntimeCandidates(
     add(jm[2]);
   }
 
+  // Next.js and other apps often put API paths in variables before fetch(),
+  // so a direct fetch('literal') scan misses them. Capture same-origin API
+  // path literals as GET boot data; runtime lookup then serves them offline.
+  const apiLiteralRe = /["'`](\/(?:api|graphql|v\d+|ajax)\/[A-Za-z0-9_\-./?=&%:]{1,180})["'`]/g;
+  let am: RegExpExecArray | null;
+  while ((am = apiLiteralRe.exec(code)) !== null) {
+    add(am[1]);
+  }
+
   // Some sites keep an API base on another host such as api.example.org and
   // pass relative paths like "/proxy/featured" to their request helper. Collect
   // those pieces so the offline shim can serve boot data from the same site.
@@ -888,8 +931,8 @@ function collectScriptAssetRefs(
   const cap = ctx.advanced ? 300 : 140;
   if (!code || refs.size >= cap) return;
   const ext = ctx.advanced
-    ? 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|json|html?|wasm|txt|xml|csv|geojson'
-    : 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov';
+    ? 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|json|html?|wasm|txt|xml|csv|geojson|css'
+    : 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|css';
   const re = new RegExp(
     "[\"'`]([^\"'\\s<>]{1,360}?\\.(?:" + ext + ")(?:[?#][^\"'`\\s<>]*)?)[\"'`]",
     "gi",
@@ -910,7 +953,7 @@ function collectScriptAssetRefs(
       : /\.(?:json|html?|txt|xml|csv|geojson)(?:[?#]|$)/i.test(resolved)
         ? 'data'
         : /\.css(?:[?#]|$)/i.test(resolved)
-          ? 'data'
+          ? 'css'
           : guessKind(resolved);
     const existing = refs.get(resolved);
     if (!existing || existing === 'image') refs.set(resolved, kind);
@@ -1024,7 +1067,31 @@ function isLocaleChunk(url: string): boolean {
   return /\/(?:locales?|i18n|translations?|lang)\//i.test(url) || /\/(?:locales?|i18n|translations?)[-_.]/i.test(url);
 }
 
+function rewriteVitePreloadHelper(code: string): string | null {
+  if (!code.includes('vite:preloadError') || !code.includes('modulepreload')) return null;
+  const exp = code.match(/export\s*\{\s*([^}]*)\}/);
+  if (!exp) return null;
+  const parts = exp[1].split(',').map((part) => part.trim()).filter(Boolean);
+  if (parts.length !== 1) return null;
+  const alias = parts[0].match(/^([A-Za-z_$][\w$]*)\s+as\s+_$/);
+  if (!alias) return null;
+  // Vite's preload helper inserts live-origin <link> tags for lazy chunks and
+  // CSS. Those links fail inside the offline CSP and reject the lazy import.
+  // Load packed CSS as a data URL instead, and let dynamic import() use the
+  // import map for the JS chunks.
+  return (
+    'globalThis.process??={};globalThis.process.env??={};' +
+    'async function __wmOfflinePreload(importer,deps){' +
+    'try{if(Array.isArray(deps)){for(const dep of deps){try{' +
+    'if(typeof dep==="string"&&/\\.css(?:[?#]|$)/.test(dep)&&typeof window.__wmLoadPackedStyle==="function"){await window.__wmLoadPackedStyle(dep);}' +
+    '}catch(e){}}}}catch(e){}return importer();}' +
+    'export{__wmOfflinePreload as _};'
+  );
+}
+
 function rewriteModuleSpecifiers(code: string, moduleUrl: string): string {
+  const preloadHelper = rewriteVitePreloadHelper(code);
+  if (preloadHelper) return preloadHelper;
   const rewriteSpec = (spec: string): string => {
     if (!/^(?:\.{0,2}\/|https?:\/\/)/i.test(spec)) return spec;
     const resolved = spec.startsWith('//')
@@ -1733,7 +1800,8 @@ try{
     set:function(v){var parts=String(v).split(';');var kv=parts[0].split('=');if(kv[0])cookieJar[kv[0].trim()]=kv.slice(1).join('=').trim();}
   });
 }catch(e){}
-try{window.indexedDB=undefined;}catch(e){}
+// Keep real browser IndexedDB available so offline apps that store tasks and
+// state in it can finish startup. It stays inside browser storage only.
 try{
   // Some telemetry SDKs wrap console methods; inside the offline frame an
   // instrumentation error can recurse through their own console.error wrapper.
@@ -2259,6 +2327,26 @@ function resolveSpecifier(raw){
   try{return new URL(s,PAGE_URL).href;}catch(e){return raw;}
 }
 window.__wmResolveSpecifier=resolveSpecifier;
+window.__wmLoadPackedStyle=function(dep){
+  return new Promise(function(resolve){
+    try{
+      var raw=String(dep||'');
+      var u=absoluteUrl(raw);
+      var href=assetUrl(u);
+      if(!href||!/^data:|^blob:/i.test(href)){ resolve(); return; }
+      var link=document.createElement('link');
+      link.rel='stylesheet';
+      link.setAttribute('data-wm-vite-css','true');
+      link.href=href;
+      var done=false;
+      var finish=function(){ if(done)return; done=true; resolve(); };
+      link.addEventListener('load',finish);
+      link.addEventListener('error',finish);
+      setTimeout(finish,2500);
+      (document.head||document.documentElement).appendChild(link);
+    }catch(e){ resolve(); }
+  });
+};
 function assetUrl(raw){
   if(typeof raw!=='string') return raw;
   var s=raw.trim();
@@ -4508,7 +4596,13 @@ export async function startSnapshotPack(
   ignoreRobots = false,
   cookies = '',
 ): Promise<SnapshotPackRun> {
-  const response = await mapPage(rawUrl, { captureSource: true, skipExtract: true, ignoreRobots, cookies });
+  if (!mapPageLoader) {
+    return {
+      status: 'done',
+      response: failure('network', 'Webmapper could not read this page.', rawUrl),
+    };
+  }
+  const response = await mapPageLoader(rawUrl, { captureSource: true, skipExtract: true, ignoreRobots, cookies });
   if (!response.ok) {
     return { status: 'done', response: failure(response.code, response.message, response.url, response.finalUrl) };
   }
@@ -4565,6 +4659,8 @@ export async function startSnapshotFromHtml(
   requestedUrl: string,
   advanced = false,
   onProgress?: (progress: PackProgress) => void,
+  runFetchLimit = CONTINUE_RUN_FETCH_LIMIT,
+  deadlineMs = PACK_DEADLINE_MS,
 ): Promise<SnapshotPackRun> {
   if (!rawHtml || rawHtml.length > 4_500_000) {
     return {
@@ -4598,7 +4694,7 @@ export async function startSnapshotFromHtml(
     advanced,
     resources: [],
   };
-  return runSnapshotPack(session, CONTINUE_RUN_FETCH_LIMIT, onProgress);
+  return runSnapshotPack(session, runFetchLimit, onProgress, deadlineMs);
 }
 
 export async function continueSnapshotPack(
@@ -4612,6 +4708,7 @@ async function runSnapshotPack(
   session: SnapshotTextSession,
   runFetchLimit: number,
   onProgress?: (progress: PackProgress) => void,
+  deadlineMs = PACK_DEADLINE_MS,
 ): Promise<SnapshotPackRun> {
   const pageUrl = canonicalUrlKey(session.finalUrl);
   const progress: Record<'styles' | 'scripts' | 'data', ProgressCounter> = {
@@ -4628,7 +4725,7 @@ async function runSnapshotPack(
   const ctx: PackContext = {
     pageUrl,
     baseUrl: pageUrl,
-    deadline: Date.now() + PACK_DEADLINE_MS,
+    deadline: Date.now() + deadlineMs,
     fetchCount: 0,
     runFetches: 0,
     runFetchLimit,

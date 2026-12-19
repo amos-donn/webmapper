@@ -313,7 +313,7 @@ export function SnapshotScrollView({
         ref={frameRef}
         className="full-page-snapshot-iframe"
         title={`Full page: ${title}`}
-        sandbox="allow-scripts"
+        sandbox="allow-scripts allow-same-origin allow-forms"
         referrerPolicy="no-referrer"
         src={frameShellUrl(snapshot.url, frameNonce)}
         data-full-page-frame="true"

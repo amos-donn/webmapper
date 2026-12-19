@@ -6,6 +6,7 @@ import type {
   SnapshotResponse,
   SnapshotStreamEvent,
 } from '../../shared/types';
+import { fetchPackSource, packHtmlInBrowser } from './browserPack';
 import { ignoreRobotsActive } from './settings';
 import { workerFetch, workerUrl } from './worker';
 
@@ -252,7 +253,7 @@ async function gzipRequestBody(text: string): Promise<Blob | null> {
   }
 }
 
-async function driveSnapshotPacking(
+export async function driveSnapshotPacking(
   initial: SnapshotApiResult,
   url: string,
   signal: AbortSignal,
@@ -644,91 +645,65 @@ export async function requestSnapshot(
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 150_000);
     try {
-      let result: SnapshotApiResult | null = null;
-      for (let attempt = 0; attempt < 5 && !result; attempt += 1) {
+      const ignoreRobots = ignoreRobotsActive();
+      let source: Awaited<ReturnType<typeof fetchPackSource>> | null = null;
+      let lastFailure: SnapshotResponse | null = null;
+      for (let attempt = 0; attempt < 3 && !source; attempt += 1) {
         try {
-          const advancedQuery = mode === 'advanced' ? '&advanced=1' : '';
-          const forceQuery = force ? '&force=1' : '';
-          const robotsQuery = ignoreRobotsActive() ? '&ignoreRobots=1' : '';
-          const snapshotPath = `/api/snapshot?url=${encodeURIComponent(key)}${advancedQuery}${forceQuery}${robotsQuery}`;
-          const snapshotHeaders: Record<string, string> = { Accept: 'application/json' };
-          if (personal) snapshotHeaders['X-WM-Cookies'] = cookieHeader;
-          const response = await workerFetch(snapshotPath, {
-            method: 'GET',
-            headers: snapshotHeaders,
-            cache: 'no-store',
-            signal: controller.signal,
-          });
-          result = await parseSnapshotStream(response, onProgress);
-          if (!result && onProgress) {
-            const fallback = await workerFetch(snapshotPath, {
-              method: 'GET',
-              headers: snapshotHeaders,
-              cache: 'no-store',
-              signal: controller.signal,
-            });
-            result = await parseSnapshotStream(fallback, onProgress);
+          const next = await fetchPackSource(key, ignoreRobots, cookieHeader, controller.signal);
+          if (next.ok) {
+            source = next;
+            break;
           }
+          lastFailure = next.response;
+          if (next.response.code !== 'network' && next.response.code !== 'timeout') break;
         } catch {
-          result = null;
+          lastFailure = null;
         }
-        if (!result && attempt < 4) {
-          await new Promise<void>((resolve) => window.setTimeout(resolve, 600 * (attempt + 1)));
+        if (!source && attempt < 2) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 500 * (attempt + 1)));
         }
       }
 
-      // A server-side block or timeout can sometimes be avoided by letting the
-      // browser fetch the page itself. CORS must allow it; otherwise this
-      // quietly returns the original Webmapper message.
-      if (!result || (!result.ok && result.code === 'blocked')) {
+      // A server-side block can sometimes be avoided by letting the browser
+      // fetch the page itself when CORS allows it.
+      if (!source && (!lastFailure || lastFailure.code === 'blocked')) {
         const browserCopy = await fetchPageInBrowser(key);
         if (browserCopy) {
-          try {
-            const posted = await workerFetch('/api/snapshot', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Accept: onProgress ? 'application/x-ndjson' : 'application/json',
-              },
-              cache: 'no-store',
-              body: JSON.stringify({
-                url: browserCopy.finalUrl,
-                requestedUrl: key,
-                html: browserCopy.html,
-                advanced: mode === 'advanced',
-                ignoreRobots: ignoreRobotsActive(),
-              }),
-              signal: controller.signal,
-            });
-            const packed = await parseSnapshotStream(posted, onProgress);
-            if (packed) result = packed;
-          } catch {
-            // Keep the original failure below.
-          }
+          source = {
+            ok: true,
+            html: browserCopy.html,
+            finalUrl: browserCopy.finalUrl,
+            title: '',
+            host: '',
+          };
         }
       }
-
-      replayProgress(result, onProgress);
-      if (result && isPendingPack(result)) {
-        result = await driveSnapshotPacking(result, key, controller.signal, onProgress);
-      }
-
-      if (!result) {
+      if (!source) {
+        if (lastFailure) return lastFailure;
         return {
           ok: false,
           code: 'network',
-          message: 'Webmapper lost the connection to its snapshot Worker while packing this page. Try again, use the static reader, or open the live page.',
+          message: 'Webmapper could not reach this page. Check your connection and try again.',
           url: key,
         };
       }
-      if (!result.ok && !result.url) result = { ...result, url: key };
-      if (result.ok) {
-        const hydrated = await hydratePendingAssets(result.snapshot, controller.signal, onProgress);
-        const finalResult: SnapshotResponse = { ok: true, snapshot: hydrated };
-        if (!personal) memorySnapshots.set(cacheKey, { snapshot: hydrated, cachedAt: Date.now() });
-        return finalResult;
+
+      const packed = await packHtmlInBrowser(
+        source.html,
+        source.finalUrl,
+        key,
+        mode === 'advanced',
+        cookieHeader,
+        onProgress,
+      );
+      if (!packed.ok) {
+        return packed.url ? packed : { ...packed, url: key };
       }
-      return result;
+      const hydrated = await hydratePendingAssets(packed.snapshot, controller.signal, onProgress);
+      const finalResult: SnapshotResponse = { ok: true, snapshot: hydrated };
+      if (!personal) memorySnapshots.set(cacheKey, { snapshot: hydrated, cachedAt: Date.now() });
+      return finalResult;
     } catch (error) {
       const aborted = error instanceof DOMException && error.name === 'AbortError';
       return {
