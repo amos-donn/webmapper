@@ -73,7 +73,7 @@ interface KindLimit {
 
 const KIND_LIMITS: Record<ResourceKind, KindLimit> = {
   css: { perFile: 1_200_000, total: 3_000_000, maxFetches: 24 },
-  js: { perFile: 8_000_000, total: 12_000_000, maxFetches: 55 },
+  js: { perFile: 8_000_000, total: 12_000_000, maxFetches: 75 },
   data: { perFile: 3_000_000, total: 4_000_000, maxFetches: 32 },
   image: { perFile: 6_000_000, total: 18_000_000, maxFetches: 90 },
   font: { perFile: 1_200_000, total: 2_500_000, maxFetches: 18 },
@@ -83,7 +83,7 @@ const KIND_LIMITS: Record<ResourceKind, KindLimit> = {
 
 const ADVANCED_KIND_LIMITS: Record<ResourceKind, KindLimit> = {
   css: { perFile: 2_000_000, total: 4_000_000, maxFetches: 36 },
-  js: { perFile: 10_000_000, total: 18_000_000, maxFetches: 110 },
+  js: { perFile: 10_000_000, total: 18_000_000, maxFetches: 140 },
   data: { perFile: 12_000_000, total: 10_000_000, maxFetches: 96 },
   image: { perFile: 9_000_000, total: 22_000_000, maxFetches: 150 },
   font: { perFile: 3_000_000, total: 5_000_000, maxFetches: 28 },
