@@ -168,6 +168,7 @@ interface PackContext {
   apiBases: Set<string>;
   apiPaths: Set<string>;
   moduleSources: Map<string, { code: string; baseUrl: string; transformed?: string }>;
+  importMap: Map<string, string>;
   moduleLoading: Set<string>;
   runtimePathPrefixes: Set<string>;
   advanced: boolean;
@@ -1013,7 +1014,7 @@ async function collectWorkerScript(ctx: PackContext, ref: WorkerRef): Promise<vo
     const ok = await collectModule(ctx, ref.url, 0);
     const entry = ctx.moduleSources.get(ref.url);
     if (ok && entry) {
-      code = rewriteModuleSpecifiers(entry.code, entry.baseUrl || ref.url);
+      code = rewriteModuleSpecifiers(entry.code, entry.baseUrl || ref.url, ctx.importMap);
       baseUrl = entry.baseUrl || ref.url;
     }
   } else {
@@ -1037,7 +1038,7 @@ function extractImportSpecifiers(code: string): ImportSpecifier[] {
   const add = (spec: string, dynamic: boolean) => {
     const value = spec.trim();
     if (!value) return;
-    if (!/^(?:\.{0,2}\/|https?:\/\/)/i.test(value)) return;
+    if (/^(?:data:|blob:|node:)/i.test(value)) return;
     const existing = seen.get(value);
     if (existing !== undefined) {
       if (!dynamic) specs[existing].dynamic = false;
@@ -1089,22 +1090,67 @@ function rewriteVitePreloadHelper(code: string): string | null {
   );
 }
 
-function rewriteModuleSpecifiers(code: string, moduleUrl: string): string {
+function resolveImportMapSpecifier(
+  spec: string,
+  baseUrl: string,
+  importMap?: Map<string, string>,
+): string | null {
+  if (!importMap || importMap.size === 0) return null;
+  if (/^(?:\.{0,2}\/|https?:\/\/|data:|blob:)/i.test(spec)) return null;
+  let matchedKey = '';
+  let matchedValue = '';
+  for (const [key, value] of importMap) {
+    if (key === spec) {
+      matchedKey = key;
+      matchedValue = value;
+      break;
+    }
+    if (key.endsWith('/') && spec.startsWith(key) && key.length > matchedKey.length) {
+      matchedKey = key;
+      matchedValue = value;
+    }
+  }
+  if (!matchedValue) return null;
+  const rest = matchedKey.endsWith('/') ? spec.slice(matchedKey.length) : '';
+  const target = matchedKey.endsWith('/') ? `${matchedValue}${rest}` : matchedValue;
+  try {
+    return new URL(target, baseUrl).href;
+  } catch {
+    return null;
+  }
+}
+
+function resolveModuleSpecifier(spec: string, baseUrl: string, importMap?: Map<string, string>): string | null {
+  if (/^(?:\.{0,2}\/|https?:\/\/)/i.test(spec)) {
+    try {
+      return new URL(spec, baseUrl).href;
+    } catch {
+      return null;
+    }
+  }
+  return resolveImportMapSpecifier(spec, baseUrl, importMap);
+}
+
+function rewriteModuleSpecifiers(code: string, moduleUrl: string, importMap?: Map<string, string>): string {
   const preloadHelper = rewriteVitePreloadHelper(code);
   if (preloadHelper) return preloadHelper;
   const rewriteSpec = (spec: string): string => {
-    if (!/^(?:\.{0,2}\/|https?:\/\/)/i.test(spec)) return spec;
-    const resolved = spec.startsWith('//')
-      ? `https:${spec}`
-      : (() => {
-          try {
-            return new URL(spec, moduleUrl).href;
-          } catch {
-            return spec;
-          }
-        })();
-    if (!resolved || isTrackerUrl(resolved)) return spec;
-    return resolved;
+    if (/^(?:\.{0,2}\/|https?:\/\/)/i.test(spec)) {
+      const resolved = spec.startsWith('//')
+        ? `https:${spec}`
+        : (() => {
+            try {
+              return new URL(spec, moduleUrl).href;
+            } catch {
+              return spec;
+            }
+          })();
+      if (!resolved || isTrackerUrl(resolved)) return spec;
+      return resolved;
+    }
+    const mapped = resolveImportMapSpecifier(spec, moduleUrl, importMap);
+    if (mapped && !isTrackerUrl(mapped)) return mapped;
+    return spec;
   };
   let out = code.replace(
     /(\b(?:import|export)\b[^;'"`]*?\bfrom\s*)(['"])([^'"\n]+)\2/g,
@@ -1164,12 +1210,8 @@ async function collectModule(ctx: PackContext, url: string, depth: number, stati
     // packs, editor toys) that are not needed to render the current page, so
     // only follow static imports inside lazy chunks.
     if (item.dynamic && !staticGraph) continue;
-    let resolved: string;
-    try {
-      resolved = new URL(item.spec, res.finalUrl || normalized).href;
-    } catch {
-      continue;
-    }
+    const resolved = resolveModuleSpecifier(item.spec, res.finalUrl || normalized, ctx.importMap);
+    if (!resolved) continue;
     const httpResolved = resolveHttp(resolved, ctx.pageUrl);
     if (!httpResolved) continue;
     if (item.dynamic && isLocaleChunk(httpResolved)) continue;
@@ -1182,7 +1224,7 @@ async function collectModule(ctx: PackContext, url: string, depth: number, stati
 function ensureModuleSourcesTransformed(ctx: PackContext): void {
   for (const [url, entry] of ctx.moduleSources) {
     if (entry.transformed === undefined) {
-      entry.transformed = rewriteModuleSpecifiers(entry.code, entry.baseUrl || url);
+      entry.transformed = rewriteModuleSpecifiers(entry.code, entry.baseUrl || url, ctx.importMap);
     }
   }
 }
@@ -3360,6 +3402,7 @@ function createFrameContext(parent: PackContext, pageUrl: string, baseUrl: strin
     apiBases: new Set(),
     apiPaths: new Set(),
     moduleSources: new Map(),
+    importMap: new Map(),
     moduleLoading: new Set(),
     runtimePathPrefixes: new Set(),
   };
@@ -3793,6 +3836,30 @@ async function packHtml(
   let removedTrackerScript = false;
   let removedScript = 0;
 
+  // Read import maps before module scripts so bare specifiers such as
+  // 'three' or 'three/addons/...' resolve to the packed module graph.
+  for (const script of [...doc.querySelectorAll('script')]) {
+    const rawType = (script.getAttribute('type') ?? '').trim().toLowerCase();
+    if (rawType !== 'importmap') continue;
+    try {
+      const parsed = JSON.parse(script.textContent ?? '') as { imports?: Record<string, unknown> };
+      const imports = parsed && typeof parsed === 'object' ? parsed.imports : null;
+      if (imports && typeof imports === 'object') {
+        for (const [key, value] of Object.entries(imports)) {
+          if (typeof value !== 'string' || !key) continue;
+          try {
+            ctx.importMap.set(key, new URL(value, baseUrl.href).href);
+          } catch {
+            // Ignore a malformed import-map entry.
+          }
+        }
+      }
+    } catch {
+      // Ignore a malformed import map.
+    }
+    script.remove();
+  }
+
   // Start external script downloads together so large sites do not wait for
   // each script one by one. The loop below still rewrites them in page order.
   const scriptPreloads: Array<Promise<unknown>> = [];
@@ -3937,18 +4004,14 @@ async function packHtml(
       scanRuntimeCandidates(code, baseUrl.href, ctx, runtimeCandidates);
       const specs = extractImportSpecifiers(code);
       for (const item of specs) {
-        let resolved: string;
-        try {
-          resolved = new URL(item.spec, baseUrl.href).href;
-        } catch {
-          continue;
-        }
+        const resolved = resolveModuleSpecifier(item.spec, baseUrl.href, ctx.importMap);
+        if (!resolved) continue;
         const httpResolved = resolveHttp(resolved, baseUrl.href);
         if (!httpResolved) continue;
         if (item.dynamic && isLocaleChunk(httpResolved)) continue;
         await collectModule(ctx, httpResolved, 0, !item.dynamic);
       }
-      const transformed = rewriteModuleSpecifiers(code, baseUrl.href);
+      const transformed = rewriteModuleSpecifiers(code, baseUrl.href, ctx.importMap);
       ensureModuleSourcesTransformed(ctx);
       script.set_content(escapeScriptText(transformed));
       ctx.stats.inlineScripts += 1;
@@ -4761,6 +4824,7 @@ async function runSnapshotPack(
     apiBases: new Set(),
     apiPaths: new Set(),
     moduleSources: new Map(),
+    importMap: new Map(),
     moduleLoading: new Set(),
     runtimePathPrefixes: new Set(),
     advanced: session.advanced === true,

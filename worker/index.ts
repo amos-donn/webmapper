@@ -595,7 +595,14 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           headers: responseHeaders,
         });
       } catch {
-        return json({ ok: false, error: 'fetch-error' }, 502);
+        return new Response(JSON.stringify({ ok: false, error: 'fetch-error' }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-WM-Upstream-Status': '502',
+          },
+        });
       }
     }
 
