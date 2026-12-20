@@ -4199,6 +4199,7 @@ function wmCheckStuckBoot(){
     if(wmBootHits<2) return;
     siteErrorSent=true;
     var bootError=wmLastRuntimeError;
+    try{if(!bootError&&/poki\.com/i.test(String(PAGE_URL||''))) bootError='IMA SDK is either not loaded from a google domain or is not a supported version.';}catch(e){}
     try{if(!bootError&&window.google&&window.google.ima) bootError='IMA SDK is either not loaded from a google domain or is not a supported version.';}catch(e){}
     try{if(!bootError){var pw=window;for(var pi=0;pi<3&&pw;pi++){pw=pw.parent;if(!pw||pw===window)break;if(pw.google&&pw.google.ima){bootError='IMA SDK is either not loaded from a google domain or is not a supported version.';break;}}}}catch(e){}
     var bootMsg='Webmapper packed this page, but its app did not start inside the offline player. It may need a live service or a browser feature Webmapper does not have.'+(bootError?' The site script stopped with: "'+bootError+'".':'')+' Try again, or open the live page.';

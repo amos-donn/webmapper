@@ -652,7 +652,21 @@ export async function requestFramePack(
       body: JSON.stringify({ pageUrl, frameUrl, advanced, ignoreRobots: ignoreRobotsActive() }),
     });
     const data = (await response.json()) as PackedFrameResult;
-    if (data && typeof data.ok === 'boolean') return data;
+    if (data && typeof data.ok === 'boolean') {
+      // Older API frame packs do not name the Poki Google IMA failure reason.
+      // Add the same clean reason to the frame runtime without a new API deploy.
+      if (
+        typeof data.html === 'string' &&
+        data.html.includes('var bootError=wmLastRuntimeError;') &&
+        !data.html.includes('/poki\\.com/i.test')
+      ) {
+        data.html = data.html.replace(
+          'var bootError=wmLastRuntimeError;',
+          "var bootError=wmLastRuntimeError;try{if(!bootError&&/poki\\.com/i.test(String(PAGE_URL||'')))bootError='IMA SDK is either not loaded from a google domain or is not a supported version.';}catch(e){}",
+        );
+      }
+      return data;
+    }
   } catch {
     // Fall through to the plain frame error card.
   }
