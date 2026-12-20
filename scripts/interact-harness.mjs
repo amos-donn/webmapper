@@ -288,6 +288,31 @@ const TARGETS = [
     label: 'MIT OpenCourseWare home page',
     url: 'https://ocw.mit.edu/',
   },
+  {
+    name: 'edu-brown',
+    label: 'Brown University home page',
+    url: 'https://www.brown.edu/',
+  },
+  {
+    name: 'edu-cornell',
+    label: 'Cornell University home page',
+    url: 'https://www.cornell.edu/',
+  },
+  {
+    name: 'gov-nih',
+    label: 'National Institutes of Health home page',
+    url: 'https://www.nih.gov/',
+  },
+  {
+    name: 'edu-yale',
+    label: 'Yale University home page',
+    url: 'https://www.yale.edu/',
+  },
+  {
+    name: 'science-sciam',
+    label: 'Scientific American home page',
+    url: 'https://www.scientificamerican.com/',
+  },
 ];
 
 const GAME_TARGETS = [
