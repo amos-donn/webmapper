@@ -1546,9 +1546,9 @@ try{
 try{setInterval(function(){try{parent.postMessage({source:'webmapper-snapshot-frame',type:'heartbeat'},'*');}catch(e){}},1000);}catch(e){}
 try{
   var wmDocOpen=document.open.bind(document),wmDocWrite=document.write.bind(document),wmDocWriteln=document.writeln.bind(document);
-  document.open=function(){ if(document.readyState==='loading') return wmDocOpen.apply(document,arguments); reportBlocked(String(PAGE_URL||''),'GET','document-open'); return document; };
-  document.write=function(){ if(document.readyState==='loading') return wmDocWrite.apply(document,arguments); reportBlocked(String(PAGE_URL||''),'GET','document-write'); };
-  document.writeln=function(){ if(document.readyState==='loading') return wmDocWriteln.apply(document,arguments); reportBlocked(String(PAGE_URL||''),'GET','document-write'); };
+  document.open=function(){ if(document.readyState==='loading'){ try{return wmDocOpen.apply(document,arguments);}catch(e){} } reportBlocked(String(PAGE_URL||''),'GET','document-open'); return document; };
+  document.write=function(){ if(document.readyState==='loading'){ try{return wmDocWrite.apply(document,arguments);}catch(e){return;} } reportBlocked(String(PAGE_URL||''),'GET','document-write'); };
+  document.writeln=function(){ if(document.readyState==='loading'){ try{return wmDocWriteln.apply(document,arguments);}catch(e){return;} } reportBlocked(String(PAGE_URL||''),'GET','document-write'); };
 }catch(e){}
 var wmSawDomReady=false;
 try{document.addEventListener('DOMContentLoaded',function(){wmSawDomReady=true;});}catch(e){}
@@ -1851,6 +1851,7 @@ function lookup(raw, method){
   return null;
 }
 function reportBlocked(url, method, transport){
+  if(/(?:googletagmanager\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|google-analytics\.com|facebook\.net|amazon-adsystem\.com)/i.test(String(url||''))) return;
   var item={url:String(url||''),method:String(method||'GET'),transport:transport};
   if(blocked.length<40) blocked.push(item);
   window.__wmBlocked=blocked;
@@ -2851,7 +2852,11 @@ function assetUrl(raw){
   if(!u) return raw;
   if(Object.prototype.hasOwnProperty.call(WM_ASSETS,u)) return resolvePendingValue(WM_ASSETS[u]);
   try{var p=new URL(u); var k=p.pathname+p.search; if(pathAssetIndex[k]) return resolvePendingValue(WM_ASSETS[pathAssetIndex[k]]);}catch(e){}
-  if(u && /^https?:/i.test(u) && /\.(?:png|jpe?g|webp|gif|svg|avif|ico|bmp|woff2?|ttf|otf|mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov|css)(?:[?#]|$)/i.test(u)) reportMissingAsset(u);
+  if(u && /^https?:/i.test(u)){
+    if(/\.css(?:[?#]|$)/i.test(u)){ reportMissingAsset(u); return 'data:text/css,'; }
+    if(/\.(?:png|jpe?g|webp|gif|svg|avif|ico|bmp)(?:[?#]|$)/i.test(u) || /\/image(?:\?|$)/i.test(u)){ reportMissingAsset(u); return 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'; }
+    if(/\.(?:woff2?|ttf|otf|mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(u)) reportMissingAsset(u);
+  }
   return raw;
 }
 function reportMissingAsset(u){

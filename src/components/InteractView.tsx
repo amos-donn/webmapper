@@ -994,7 +994,7 @@ export function InteractView({
         kind === 'media' || /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(url);
       const nonMedia = items.filter((item) => !isMediaKind(item.kind, item.assetUrl));
       const media = items.filter((item) => isMediaKind(item.kind, item.assetUrl));
-      for (let i = 0; i < nonMedia.length; i += 12) batches.push(nonMedia.slice(i, i + 12));
+      for (let i = 0; i < nonMedia.length; i += 16) batches.push(nonMedia.slice(i, i + 16));
       for (let i = 0; i < media.length; i += 2) batches.push(media.slice(i, i + 2));
       for (const batch of batches) {
         void (async () => {
@@ -1055,7 +1055,7 @@ export function InteractView({
           captureTimerRef.current = window.setTimeout(() => {
             captureTimerRef.current = null;
             flushCaptureQueue();
-          }, 35);
+          }, 55);
         }
       });
       captureInflightRef.current.set(key, job);
@@ -1363,8 +1363,8 @@ export function InteractView({
         const queue = missingQueueRef.current;
         if (queue.size >= 160 || queue.has(missingUrl)) return;
         queue.set(missingUrl, kind);
-        if (missingTimerRef.current !== null) return;
         const pageUrl = active.url;
+        if (missingTimerRef.current !== null) window.clearTimeout(missingTimerRef.current);
         missingTimerRef.current = window.setTimeout(() => {
           missingTimerRef.current = null;
           const entries = [...queue.entries()];
@@ -1377,7 +1377,7 @@ export function InteractView({
             while (entryIndex < entries.length) {
               const [entryUrl, entryKind] = entries[entryIndex];
               const isMedia = entryKind === 'media' || /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(entryUrl);
-              const size = isMedia ? 1 : 8;
+              const size = isMedia ? 1 : 16;
               batches.push(entries.slice(entryIndex, entryIndex + size));
               entryIndex += size;
             }
@@ -1427,7 +1427,7 @@ export function InteractView({
               }
             }
           })();
-        }, 180);
+        }, 220);
         return;
       }
       if (data.type === 'navigate') {

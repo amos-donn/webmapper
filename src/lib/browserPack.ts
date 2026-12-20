@@ -51,10 +51,10 @@ function proxyKindCategory(kind: string): 'js' | 'css' | 'media' | 'other' {
 }
 
 function proxyBatchLimit(category: 'js' | 'css' | 'media' | 'other'): number {
-  if (category === 'js') return 8;
-  if (category === 'css') return 8;
+  if (category === 'js') return 16;
+  if (category === 'css') return 16;
   if (category === 'media') return 2;
-  return 12;
+  return 16;
 }
 
 async function proxyFetchOne(item: ProxyQueueItem): Promise<Response> {
@@ -176,7 +176,7 @@ function queueProxyFetch(item: ProxyQueueItem): void {
   proxyFlushTimer = window.setTimeout(() => {
     proxyFlushTimer = null;
     flushProxyQueue();
-  }, 35);
+  }, 55);
 }
 
 function installProxyFetch(): void {

@@ -96,6 +96,57 @@ const GAME_TARGETS = [
       titleRe: /Ponggers/i,
     },
   },
+  {
+    name: 'game-browserracer',
+    label: 'Browser Racer 3D WebGL racing',
+    url: 'https://browserracer.com/',
+    game: {
+      keys: ['ArrowUp', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowUp'],
+      clicks: 2,
+      titleRe: /Browser Racer/i,
+      startDelayMs: 2500,
+    },
+  },
+  {
+    name: 'game-marble',
+    label: 'Marble Maze WebGL 3D game',
+    url: 'https://freetoolonline.com/games/marble-maze.html',
+    game: {
+      keys: ['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'h', 'j', 'k', 'l'],
+      clicks: 3,
+      titleRe: /Marble Maze/i,
+    },
+  },
+  {
+    name: 'game-poki-snake',
+    label: 'Poki Snacky Snake game',
+    url: 'https://poki.com/en/g/snacky-snake',
+    game: {
+      keys: ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'w', 'a', 's', 'd'],
+      clicks: 3,
+      titleRe: /Snacky Snake/i,
+    },
+  },
+  {
+    name: 'game-opengame-mech',
+    label: 'OpenGame: Mech Melee',
+    url: 'https://opengame.io/g/bjaqybvegw',
+    game: {
+      keys: ['d', 'j', 'a', 'k', 'w', 'l', ' ', 'Shift'],
+      clicks: 4,
+      titleRe: /Mech Melee/i,
+    },
+  },
+  {
+    name: 'game-webgl-snake',
+    label: '3D Snake WebGL game',
+    url: 'https://manavdahra.github.io/blog/snake-game/index.html',
+    game: {
+      keys: ['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowRight'],
+      clicks: 3,
+      titleRe: /Snake/i,
+    },
+  },
 ];
 
 const CALL_TYPE_TARGET = {
@@ -724,13 +775,13 @@ async function runGameCheck(page, target, outDir, jsErrors) {
     await page.waitForTimeout(700);
   }
   if (startCtl) {
-    // Real mouse click at the control center; fall back to a DOM click if the page has an overlay.
-    const vp = page.viewportSize() || { width: 1280, height: 900 };
-    const sx = Math.max(2, Math.min(vp.width - 3, startCtl.x + startCtl.w / 2));
-    const sy = Math.max(2, Math.min(vp.height - 3, startCtl.y + startCtl.h / 2));
-    await page.mouse.move(sx, sy).catch(() => {});
-    await page.mouse.click(sx, sy).catch(() => {});
-    startClicked.push(startCtl.text);
+    // Locator click uses real mouse input at the control coordinates inside its iframe.
+    let clicked = false;
+    try {
+      await startCtl.el.click({ timeout: 3000 });
+      clicked = true;
+    } catch {}
+    startClicked.push(clicked ? startCtl.text : `${startCtl.text} (mouse retry)`);
     await page.waitForTimeout(500);
     const stillThere = await startCtl.el
       .evaluate((node) => {
@@ -738,21 +789,22 @@ async function runGameCheck(page, target, outDir, jsErrors) {
         return r.width > 4 && r.height > 4 && node.isConnected;
       })
       .catch(() => false);
-    if (stillThere && startClicked.length === 1) {
-      await startCtl.el.click({ timeout: 1500, force: true }).catch(() => {});
+    if (stillThere && !clicked) {
+      await startCtl.el.evaluate((node) => { try { node.click(); } catch {} }).catch(() => {});
       startClicked.push(`${startCtl.text} (DOM)`);
     }
-    await page.waitForTimeout(1800);
+    const startDelay = Number(game.startDelayMs) || 1800;
+    await page.waitForTimeout(startDelay);
   } else if (startClicked.length > 0) {
     await page.waitForTimeout(1400);
   }
 
   // Wait a short time for a lazy game frame (OpenGame / Poki) to appear.
-  for (let i = 0; i < 30; i += 1) {
+  for (let i = 0; i < 40; i += 1) {
     const hasBigCanvas = chosen && (chosen.canvases || []).some((c) => c.visible && c.cssWidth >= 120 && c.cssHeight >= 120);
     if (hasBigCanvas) break;
     if (errorPatternTest(chosen ? chosen.textSample : '')) break;
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(600);
     states = await collectGameStates(page);
     chosen = chooseGameState(states, game);
   }
@@ -817,9 +869,11 @@ async function runGameCheck(page, target, outDir, jsErrors) {
     const key = cfgKeys[step % cfgKeys.length];
     const hold = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(key) ? 300 : 180;
     try {
-      await page.keyboard.down(key);
+      const race = (promise, ms) =>
+        Promise.race([promise.catch(() => {}), new Promise((resolve) => setTimeout(resolve, ms))]);
+      await race(page.keyboard.down(key), 1200);
       await page.waitForTimeout(hold);
-      await page.keyboard.up(key);
+      await race(page.keyboard.up(key), 1200);
       keysSent += 1;
     } catch {}
     if (step % 2 === 0) {
