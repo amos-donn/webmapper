@@ -458,8 +458,9 @@ function escapeAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
-function escapeScriptText(text: string): string {
-  return fixInlineScriptHtmlHazards(text).code.replace(SCRIPT_END_RE, '<\\/script');
+function escapeScriptText(text: string, hazardsFixed = false): string {
+  const code = hazardsFixed ? text : fixInlineScriptHtmlHazards(text).code;
+  return code.replace(SCRIPT_END_RE, '<\\/script');
 }
 
 function jsRegexStart(prev: string): boolean {
@@ -5647,7 +5648,7 @@ async function packHtml(
           setElementContent(script, '');
           script.setAttribute('src', `data:text/javascript;charset=utf-8;base64,${toBase64(new TextEncoder().encode(inlineCode))}`);
         } else {
-          setElementContent(script, escapeScriptText(hazardCheck.code));
+          setElementContent(script, escapeScriptText(hazardCheck.code, true));
         }
         if (wasDeferred && !script.hasAttribute('id')) {
           script.remove();

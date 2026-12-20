@@ -209,6 +209,8 @@ function loadingPercent(progress: PackProgressState): number {
 }
 
 const LOADING_UI_DELAY_MS = 300;
+const MISSING_ASSET_MAX_DELAY_MS = 120;
+const MISSING_ASSET_WINDOW_MS = 500;
 
 function InteractLoadingScreen({
   packMode,
@@ -1056,7 +1058,7 @@ export function InteractView({
         if (captureFirstQueuedAtRef.current === null) captureFirstQueuedAtRef.current = now;
         if (captureTimerRef.current !== null) window.clearTimeout(captureTimerRef.current);
         const elapsed = now - captureFirstQueuedAtRef.current;
-        const delay = Math.max(0, Math.min(450, 1400 - elapsed));
+        const delay = Math.max(0, Math.min(MISSING_ASSET_MAX_DELAY_MS, MISSING_ASSET_WINDOW_MS - elapsed));
         captureTimerRef.current = window.setTimeout(() => {
           captureTimerRef.current = null;
           captureFirstQueuedAtRef.current = null;
@@ -1396,7 +1398,7 @@ export function InteractView({
         if (missingFirstQueuedAtRef.current === null) missingFirstQueuedAtRef.current = now;
         if (missingTimerRef.current !== null) window.clearTimeout(missingTimerRef.current);
         const elapsed = now - missingFirstQueuedAtRef.current;
-        const delay = Math.max(0, Math.min(450, 1400 - elapsed));
+        const delay = Math.max(0, Math.min(MISSING_ASSET_MAX_DELAY_MS, MISSING_ASSET_WINDOW_MS - elapsed));
         missingTimerRef.current = window.setTimeout(() => {
           missingTimerRef.current = null;
           missingFirstQueuedAtRef.current = null;

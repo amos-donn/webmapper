@@ -176,7 +176,7 @@ function queueProxyFetch(item: ProxyQueueItem): void {
   proxyFlushTimer = window.setTimeout(() => {
     proxyFlushTimer = null;
     flushProxyQueue();
-  }, 55);
+  }, 0);
 }
 
 function installProxyFetch(): void {
@@ -342,7 +342,8 @@ export async function packHtmlInBrowser(
     }
     if (run.response.ok) {
       const html = run.response.snapshot.html || '';
-      const bytes = new TextEncoder().encode(html).byteLength;
+      const knownBytes = run.response.snapshot.stats?.bytes;
+      const bytes = typeof knownBytes === 'number' ? knownBytes : new TextEncoder().encode(html).byteLength;
       const importMapMatch = /<script type="importmap">([\s\S]*?)<\/script>/i.exec(html);
       const importMapChars = importMapMatch ? importMapMatch[1].length : 0;
       // Module-heavy pages with a huge packed HTML document can exhaust a

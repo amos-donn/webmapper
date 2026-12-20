@@ -45,7 +45,7 @@ function fontPreloadPlugin(): Plugin {
           const loader =
             `<script>(function(){var src=${JSON.stringify(src)};var started=false;` +
             `function go(){if(started)return;started=true;var s=document.createElement('script');s.type='module';s.crossOrigin='anonymous';s.src=src;document.body.appendChild(s);}` +
-            `function wait(){requestAnimationFrame(function(){requestAnimationFrame(function(){setTimeout(go,0);});});setTimeout(go,150);}` +
+            `function wait(){requestAnimationFrame(function(){setTimeout(go,0);});setTimeout(go,150);}` +
             `if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',wait,{once:true});}else{wait();}})();</script>`;
           out = out.replace(moduleScript[0], loader);
           links.unshift(`<link rel="modulepreload" crossorigin href="${src}">`);

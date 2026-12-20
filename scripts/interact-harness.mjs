@@ -363,6 +363,31 @@ const TARGETS = [
     label: 'National Health Service home page',
     url: 'https://www.nhs.uk/',
   },
+  {
+    name: 'edu-cmu',
+    label: 'Carnegie Mellon University home page',
+    url: 'https://www.cmu.edu/',
+  },
+  {
+    name: 'edu-psu',
+    label: 'Penn State University home page',
+    url: 'https://www.psu.edu/',
+  },
+  {
+    name: 'docs-git',
+    label: 'Git documentation',
+    url: 'https://git-scm.com/docs',
+  },
+  {
+    name: 'docs-typescript',
+    label: 'TypeScript documentation',
+    url: 'https://www.typescriptlang.org/docs/',
+  },
+  {
+    name: 'health-clevelandclinic',
+    label: 'Cleveland Clinic home page',
+    url: 'https://my.clevelandclinic.org/',
+  },
 
 ];
 
