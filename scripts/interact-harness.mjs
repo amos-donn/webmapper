@@ -349,11 +349,6 @@ const TARGETS = [
     url: 'https://www.sba.gov/',
   },
   {
-    name: 'gov-usda',
-    label: 'U.S. Department of Agriculture home page',
-    url: 'https://www.usda.gov/',
-  },
-  {
     name: 'edu-purdue',
     label: 'Purdue University home page',
     url: 'https://www.purdue.edu/',
@@ -362,6 +357,11 @@ const TARGETS = [
     name: 'edu-wisc',
     label: 'University of Wisconsin-Madison home page',
     url: 'https://www.wisc.edu/',
+  },
+  {
+    name: 'health-nhs',
+    label: 'National Health Service home page',
+    url: 'https://www.nhs.uk/',
   },
 
 ];
