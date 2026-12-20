@@ -500,10 +500,14 @@ async function hydratePendingAssets(
   // and the first images in document order. Lazy images below the first view
   // are requested by the runtime after the frame is already on screen.
   const advanced = snapshot.packMode === 'advanced';
-  const imageCap = advanced ? 14 : 10;
-  const fontCap = advanced ? 18 : 12;
-  const iconCap = advanced ? 8 : 6;
-  const dataCssCap = advanced ? 8 : 5;
+  // Very heavy documents (8 MB+) already spend seconds parsing and running
+  // their scripts. Load a smaller critical asset set before the frame starts;
+  // the rest can wait until after the page is on screen.
+  const heavy = advanced && (snapshot.html.length > 6_000_000 || assets.length > 120);
+  const imageCap = heavy ? 6 : advanced ? 14 : 10;
+  const fontCap = heavy ? 8 : advanced ? 18 : 12;
+  const iconCap = heavy ? 4 : advanced ? 8 : 6;
+  const dataCssCap = heavy ? 4 : advanced ? 8 : 5;
   const critical: PendingAsset[] = [];
   let criticalImages = 0;
   let criticalFonts = 0;

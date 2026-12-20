@@ -1326,13 +1326,24 @@ export function guardCrossOriginFrameAccess(code: string): string {
   // try/catch to decide whether the top frame is same-origin. Swallowing the
   // throw makes the site return a cross-origin top window as an alias and
   // crash later when it reads .document from that alias.
+  // Match the whole dotted owner chain (for example a.j.top.location).
+  // Matching only the last identifier leaves a dangling prefix such as
+  // "a.(function(){...})()", which makes YouTube's packed scripts fail to
+  // parse with "Unexpected token '('".
   out = out.replace(
-    /\b([A-Za-z_$][\w$]*)\.(top|parent)\.document\b(?!\s*\.cookie\b)/g,
-    (_full, owner: string, side: string) =>
-      `(function(){try{return ${owner}.${side}.document}catch(_wmFrameRead){return document}})()`,
+    /\b((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\.(top|parent)\.document\b(?!\s*\.cookie\b)/g,
+    (full, owner: string, side: string, offset: number, whole: string) => {
+      // A bare `parent.document;` statement is usually a same-origin probe
+      // inside the site's own try/catch (HubSpot walks parent frames this
+      // way). Let it throw as before so the site's catch stops the walk.
+      const before = whole.slice(Math.max(0, offset - 16), offset);
+      const after = whole.slice(offset + full.length, offset + full.length + 8);
+      if (/^\s*;/.test(after) && /(?:^|[;{}])\s*$/.test(before)) return full;
+      return `(function(){try{return ${owner}.${side}.document}catch(_wmFrameRead){return document}})()`;
+    },
   );
   out = out.replace(
-    /\b([A-Za-z_$][\w$]*)\.(top|parent)\.location\b/g,
+    /\b((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\.(top|parent)\.location\b/g,
     (_full, owner: string, side: string) =>
       `(function(){try{var _wmL=${owner}.${side}.location;if(_wmL.href)return _wmL}catch(_wmFrameRead){}return location})()`,
   );

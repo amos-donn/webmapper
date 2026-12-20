@@ -163,6 +163,31 @@ const TARGETS = [
     label: 'NASA image gallery',
     url: 'https://images.nasa.gov/',
   },
+  {
+    name: 'news-aljazeera-home',
+    label: 'Al Jazeera international news homepage',
+    url: 'https://www.aljazeera.com/',
+  },
+  {
+    name: 'ticket-eventbrite-home',
+    label: 'Eventbrite event booking page',
+    url: 'https://www.eventbrite.com/',
+  },
+  {
+    name: 'docs-python-search',
+    label: 'Python docs library index with search',
+    url: 'https://docs.python.org/3/library/index.html',
+  },
+  {
+    name: 'gov-ssa-forms',
+    label: 'Social Security benefits and service forms',
+    url: 'https://www.ssa.gov/forms/',
+  },
+  {
+    name: 'photo-commons-gallery',
+    label: 'Wikimedia Commons photo gallery',
+    url: 'https://commons.wikimedia.org/wiki/Main_Page',
+  },
 ];
 
 const GAME_TARGETS = [
