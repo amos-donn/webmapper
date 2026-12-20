@@ -199,14 +199,14 @@ const TARGETS = [
     url: 'https://www.loc.gov/',
   },
   {
-    name: 'edu-khanacademy',
-    label: 'Khan Academy learning home page',
-    url: 'https://www.khanacademy.org/',
+    name: 'science-noaa',
+    label: 'NOAA science and weather home page',
+    url: 'https://www.noaa.gov/',
   },
   {
-    name: 'recipe-allrecipes',
-    label: 'Allrecipes recipe home page',
-    url: 'https://www.allrecipes.com/',
+    name: 'history-archives',
+    label: 'U.S. National Archives home page',
+    url: 'https://www.archives.gov/',
   },
   {
     name: 'parks-nps',
