@@ -22,6 +22,7 @@ import {
   type SnapshotPackRun,
   type SnapshotTextSession,
 } from './snapshot';
+import { relayWebSocket, type WsRelayInput } from './ws-relay';
 
 setMapPageLoader(mapPage);
 
@@ -40,8 +41,8 @@ function corsHeaders(request: Request): Record<string, string> {
     // workers.dev clearance cookie when its security check asks for one.
     'Access-Control-Allow-Origin': origin || '*',
     'Access-Control-Allow-Credentials': 'true',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding, X-WM-Cookies, Range, If-Range',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-WM-Encoding, X-WM-Cookies, Range, If-Range, Next-Action',
     'Access-Control-Expose-Headers': 'X-WM-Gzip, Content-Encoding, X-WM-Final-Url, X-WM-Title, X-WM-Host, X-WM-Upstream-Status, Content-Range, Accept-Ranges, Content-Length',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -364,6 +365,35 @@ function sanitizeTextSession(raw: unknown): SnapshotTextSession | null {
 function badRequest(message: string, url: string): Response {
   const failure: PageFailure = { ok: false, code: 'invalid_url', message, url };
   return json(failure, 400);
+}
+
+// Netlify Functions enforced these frame limits in netlify/functions/api.ts.
+// Keep the same limits on the Worker so packed frames behave the same way.
+const FRAME_TIMEOUT_MS = 45_000;
+const MAX_FRAME_HTML_BYTES = 9_000_000;
+const MAX_IMPORT_MAP_CHARS = 6_500_000;
+
+type FramePackResult = Awaited<ReturnType<typeof packFrameSnapshot>>;
+
+async function packFrameWithLimits(pageUrl: string, frameUrl: string, advanced: boolean): Promise<FramePackResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<FramePackResult>((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, reason: 'timeout' }), FRAME_TIMEOUT_MS);
+  });
+  try {
+    const result = await Promise.race([packFrameSnapshot(pageUrl, frameUrl, advanced), timeout]);
+    if (result.ok === true && typeof result.html === 'string') {
+      const htmlBytes = new TextEncoder().encode(result.html).byteLength;
+      const match = /<script type="importmap">([\s\S]*?)<\/script>/i.exec(result.html);
+      const importMapChars = match ? match[1].length : 0;
+      if (htmlBytes > MAX_FRAME_HTML_BYTES || importMapChars > MAX_IMPORT_MAP_CHARS) {
+        return { ok: false, reason: 'too_large' };
+      }
+    }
+    return result;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 // Ask Cloudflare not to edit HTML at the edge. Without this, the zone can
@@ -788,6 +818,21 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       return await jsonTextMaybeGzip(outputJson, request);
     }
 
+    if (url.pathname === '/api/ws') {
+      if (request.method !== 'POST') {
+        return json({ ok: false, error: 'method-not-allowed' }, 405);
+      }
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ ok: false, error: 'invalid' }, 400);
+      }
+      if (!body || typeof body !== 'object') return json({ ok: false, error: 'invalid' }, 400);
+      const result = await relayWebSocket(body as WsRelayInput);
+      return json(result);
+    }
+
     if (url.pathname === '/api/frame') {
       if (request.method !== 'POST') {
         return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
@@ -806,7 +851,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       const pageUrl = typeof body.pageUrl === 'string' ? body.pageUrl.trim() : '';
       const frameUrl = typeof body.frameUrl === 'string' ? body.frameUrl.trim() : '';
       if (!pageUrl || !frameUrl) return json({ ok: false, reason: 'invalid' }, 400);
-      const result = await packFrameSnapshot(pageUrl, frameUrl, body.advanced === true);
+      const result = await packFrameWithLimits(pageUrl, frameUrl, body.advanced === true);
       return json(result);
     }
 

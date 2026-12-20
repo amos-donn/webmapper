@@ -2,5 +2,6 @@
   "name": "webmapper-api",
   "main": "dist/worker.js",
   "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["no_handle_cross_request_promise_resolution"],
   "observability": { "enabled": true }
 }

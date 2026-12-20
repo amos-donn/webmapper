@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_BASE = 'https://amos-donn.github.io/webmapper/';
-const DEFAULT_API = 'https://webmapper-api-amos-donn.netlify.app';
+const DEFAULT_API = 'https://webmapper-api.amos-donn.workers.dev';
 
 // Fixed targets so every pass measures the same pages. The HN item is a
 // public thread (reading needs no login; posting needs a Hacker News account).

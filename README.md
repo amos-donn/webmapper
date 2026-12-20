@@ -69,8 +69,8 @@ Live site: [amos-donn.github.io/webmapper](https://amos-donn.github.io/webmapper
 ## Deployment
 
 - The static app deploys to GitHub Pages from `main` through `.github/workflows/deploy-pages.yml`.
-- The API runs on Netlify Functions at `https://webmapper-api-amos-donn.netlify.app`. Build the functions-only deploy folder with `npm run build:netlify`.
-- Production builds call the Netlify Functions URL in `src/lib/worker.ts` (or `VITE_WORKER_URL` when set).
+- The API runs on a Cloudflare Worker at `https://webmapper-api.amos-donn.workers.dev`. Deploy it with `npm run deploy:worker`.
+- Production builds call the Cloudflare Worker URL in `src/lib/worker.ts` (or `VITE_WORKER_URL` when set).
 - The Cloudflare Worker files stay in the repo and keep deploying with `npm run deploy:worker` (config: `wrangler.worker.jsonc`).
 
 ## Local development

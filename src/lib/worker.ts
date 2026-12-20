@@ -3,11 +3,11 @@ const configuredBase = String(import.meta.env.VITE_WORKER_URL ?? '')
   .replace(/\/+$/, '');
 
 // GitHub Pages has no server routes, so production builds call the standalone
-// Netlify Functions API. Local development keeps relative /api paths through
+// Cloudflare Worker API. Local development keeps relative /api paths through
 // Vite's proxy unless VITE_WORKER_URL is set explicitly.
 const WORKER_BASE =
   configuredBase ||
-  (import.meta.env.DEV ? '' : 'https://webmapper-api-amos-donn.netlify.app');
+  (import.meta.env.DEV ? '' : 'https://webmapper-api.amos-donn.workers.dev');
 
 const CLOUDFLARE_DAILY_LIMIT_MESSAGE =
   'Cloudflare has reached its daily request limit, so Webmapper cannot reach its page reader right now. Wait until 00:00 UTC or open the live page in your browser.';

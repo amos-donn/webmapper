@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const BASE = process.env.WM_BASE || 'https://amos-donn.github.io/webmapper/';
-const API = process.env.WM_API || 'https://webmapper-api-amos-donn.netlify.app';
+const API = process.env.WM_API || 'https://webmapper-api.amos-donn.workers.dev';
 const TARGET = 'https://www.emanuelebartolesi.com/guestbook';
 const OUT = path.join(ROOT, 'harness-artifacts', 'pass3-real-form');
 
