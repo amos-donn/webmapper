@@ -957,8 +957,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       } catch {
         return badRequest('Invalid page address for assets.', pageUrlNorm.slice(0, 300));
       }
-      if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 16) {
-        return badRequest('Send one to sixteen asset files at a time.', '');
+      if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 24) {
+        return badRequest('Send one to twenty-four asset files at a time.', '');
       }
       const items = body.items
         .map((item) => {

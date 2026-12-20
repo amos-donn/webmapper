@@ -51,7 +51,7 @@ function proxyKindCategory(kind: string): 'js' | 'css' | 'media' | 'other' {
 }
 
 function proxyBatchLimit(category: 'js' | 'css' | 'media' | 'other'): number {
-  if (category === 'js') return 16;
+  if (category === 'js') return 24;
   if (category === 'css') return 16;
   if (category === 'media') return 2;
   return 16;

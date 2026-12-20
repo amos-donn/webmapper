@@ -1623,28 +1623,58 @@ function collectDynamicScriptChunkUrls(
         // Keep the default set if the reference scan fails.
       }
       const mapIds = new Set<string>();
+      const mapValues = new Map<string, string>();
+      const hotIds = new Set<string>();
+      const addHotId = (id: string, chunkUrl: string) => {
+        if (!add(chunkUrl, ctx.pageUrl, 'hsappstatic.net', true)) return;
+        const resolved = resolveHttp(chunkUrl, ctx.pageUrl);
+        if (!resolved) return;
+        hotIds.add(id);
+        hotUrls.add(resolved);
+      };
       for (const entry of mapRaw.matchAll(/([A-Za-z0-9_$-]+)\s*:\s*["']([^"']+)["']/g)) {
         if (urls.size >= chunkLimit + 12) break;
         const id = entry[1];
         const value = entry[2];
         mapIds.add(id);
+        mapValues.set(id, value);
         const isDefaultLocale = /(?:^|[-_/])en(?:-us)?$/i.test(value);
         if ((counts.get(id) ?? 0) >= 8 || isDefaultLocale) {
-          const chunkUrl = `${baseDir}${value}${suffix}`;
-          if (add(chunkUrl, ctx.pageUrl, 'hsappstatic.net', true)) {
-            const resolved = resolveHttp(chunkUrl, ctx.pageUrl);
-            if (resolved) hotUrls.add(resolved);
-          }
+          addHotId(id, `${baseDir}${value}${suffix}`);
         }
       }
       for (const [id, count] of counts) {
         if (count < 8 || mapIds.has(id)) continue;
         if (urls.size >= chunkLimit + 12) break;
-        const chunkUrl = `${baseDir}${id}${suffix}`;
-        if (add(chunkUrl, ctx.pageUrl, 'hsappstatic.net', true)) {
-          const resolved = resolveHttp(chunkUrl, ctx.pageUrl);
-          if (resolved) hotUrls.add(resolved);
+        addHotId(id, `${baseDir}${id}${suffix}`);
+      }
+      // A small Promise.all([r.e(id), ...]) loader group with the most heavily
+      // referenced chunks is the default route's chunk set. Prefetch that group
+      // too, so the first screen does not wait for a late fetch-assets roundtrip.
+      try {
+        const loaderRe = new RegExp(`Promise\\.all\\(\\[((?:${publicVar}\\.e\\(\\d+\\),?)+)\\]\\)`, 'g');
+        const callRe = new RegExp(`${publicVar}\\.e\\((\\d+)\\)`, 'g');
+        let bestGroup: string[] = [];
+        let bestScore = -1;
+        let groupMatch: RegExpExecArray | null;
+        while ((groupMatch = loaderRe.exec(code)) !== null) {
+          const ids = [...groupMatch[1].matchAll(callRe)].map((item) => item[1]);
+          if (ids.length < 4 || ids.length > 12) continue;
+          const score = ids.filter((id) => hotIds.has(id)).length;
+          if (score > bestScore || (score === bestScore && ids.length < bestGroup.length)) {
+            bestScore = score;
+            bestGroup = ids;
+          }
         }
+        if (bestScore >= 2) {
+          for (const id of bestGroup) {
+            if (hotUrls.size >= 16) break;
+            if (hotIds.has(id)) continue;
+            addHotId(id, `${baseDir}${mapValues.get(id) ?? id}${suffix}`);
+          }
+        }
+      } catch {
+        // Keep the default hot set if the loader scan fails.
       }
     }
     const genericChunkRe =
@@ -5750,7 +5780,7 @@ function collectStageProgress(ctx: PackContext): PackProgress[] {
 
 const INITIAL_RUN_FETCH_LIMIT = 480;
 const CONTINUE_RUN_FETCH_LIMIT = 200;
-const MAX_PENDING_ASSETS_PER_CALL = 16;
+const MAX_PENDING_ASSETS_PER_CALL = 24;
 
 function rebuildResourceCache(resources: SnapshotCachedResource[]): Map<string, Promise<ResourceResult>> {
   const cache = new Map<string, Promise<ResourceResult>>();
