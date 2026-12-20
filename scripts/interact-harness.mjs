@@ -88,22 +88,12 @@ const GAME_TARGETS = [
   },
   {
     name: 'game-webgl',
-    label: 'Browser Racer WebGL 3D game',
-    url: 'https://browserracer.com/',
+    label: 'Ponggers WebGL 3D pong game',
+    url: 'https://marcells.github.io/ponggers/index.html',
     game: {
-      keys: ['ArrowUp', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'w', 'a', 'd', ' ', 'ArrowUp'],
-      clicks: 4,
-      titleRe: /Browser Racer/i,
-    },
-  },
-  {
-    name: 'game-marble',
-    label: 'Marble Maze WebGL 3D game',
-    url: 'https://freetoolonline.com/games/marble-maze.html',
-    game: {
-      keys: ['ArrowUp', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'h', 'j', 'k', 'l'],
-      clicks: 3,
-      titleRe: /Marble Maze/i,
+      keys: ['q', 'a', 'ArrowUp', 'ArrowDown', 'q', 'a', 'ArrowUp', 'ArrowDown'],
+      clicks: 2,
+      titleRe: /Ponggers/i,
     },
   },
 ];
@@ -647,6 +637,11 @@ async function collectGameStates(page) {
   return states;
 }
 
+const GAME_ERROR_RE = /that did not load|crashed offline|could not load|something on our side failed|unpackable|captcha|human verification|access denied/i;
+function errorPatternTest(text) {
+  return GAME_ERROR_RE.test(String(text || ''));
+}
+
 function chooseGameState(states, game) {
   let best = null;
   let bestScore = -1;
@@ -681,42 +676,82 @@ async function runGameCheck(page, target, outDir, jsErrors) {
   const screenshots = {};
   const startClicked = [];
 
-  // Click visible Play / Start controls once in game frames, if present.
-  const startRe = /^(play|play now|start|start game|play game|start racing|race|run|go|click to play|tap to play)$/i;
-  for (const frame of page.frames()) {
-    if (frame === page.mainFrame()) continue;
-    try {
-      const controls = frame.locator('button, a[role="button"], [role="button"], button[type="submit"]');
-      const count = await controls.count();
-      for (let i = 0; i < Math.min(count, 40); i += 1) {
-        if (startClicked.length >= 3) break;
-        const el = controls.nth(i);
-        const info = await el
-          .evaluate((node) => ({
-            text: String(node.innerText || node.getAttribute('aria-label') || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 50),
-            visible: (() => {
+  // Wait for the game frame to finish loading, then click a visible Play / Start / Race control.
+  const startRe = /^(play|play now|start|start game|play game|start racing|enter race|practice|race|run|go|click to play|tap to play)$/i;
+  const findStartControl = async () => {
+    for (const frame of page.frames()) {
+      if (frame === page.mainFrame()) continue;
+      try {
+        const controls = frame.locator('button, a[role="button"], [role="button"], button[type="submit"]');
+        const count = await controls.count();
+        for (let i = 0; i < Math.min(count, 50); i += 1) {
+          const el = controls.nth(i);
+          const info = await el
+            .evaluate((node) => {
               const r = node.getBoundingClientRect();
               const cs = getComputedStyle(node);
-              return r.width > 4 && r.height > 4 && cs.display !== 'none' && cs.visibility !== 'hidden';
-            })(),
-          }))
-          .catch(() => null);
-        if (!info || !info.visible || !startRe.test(info.text)) continue;
-        await el.click({ timeout: 1800 }).catch(() => {});
-        startClicked.push(info.text);
-        await page.waitForTimeout(650);
-        break;
-      }
-    } catch {}
-  }
-  if (startClicked.length > 0) await page.waitForTimeout(1400);
+              return {
+                text: String(node.innerText || node.getAttribute('aria-label') || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 50),
+                visible: r.width > 4 && r.height > 4 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.05,
+                x: r.x,
+                y: r.y,
+                w: r.width,
+                h: r.height,
+              };
+            })
+            .catch(() => null);
+          if (!info || !info.visible || !startRe.test(info.text)) continue;
+          return { el, ...info };
+        }
+      } catch {}
+    }
+    return null;
+  };
 
-  // Wait a short time for a lazy game frame (OpenGame / Poki) to appear.
   let states = await collectGameStates(page);
   let chosen = chooseGameState(states, game);
-  for (let i = 0; i < 12; i += 1) {
+  let startCtl = null;
+  for (let wait = 0; wait < 32; wait += 1) {
+    states = await collectGameStates(page);
+    chosen = chooseGameState(states, game);
+    startCtl = await findStartControl();
+    const txt = chosen ? String(chosen.textSample || '') : '';
+    const loading = /^\s*(loading|opening)\b/i.test(txt) || /\bloading the game\b/i.test(txt);
+    const hasBigCanvas = Boolean(chosen && (chosen.canvases || []).some((c) => c.visible && c.cssWidth >= 120 && c.cssHeight >= 120));
+    if (startCtl) break;
+    if (!loading && (hasBigCanvas || txt.length > 40)) break;
+    if (errorPatternTest(txt)) break;
+    await page.waitForTimeout(700);
+  }
+  if (startCtl) {
+    // Real mouse click at the control center; fall back to a DOM click if the page has an overlay.
+    const vp = page.viewportSize() || { width: 1280, height: 900 };
+    const sx = Math.max(2, Math.min(vp.width - 3, startCtl.x + startCtl.w / 2));
+    const sy = Math.max(2, Math.min(vp.height - 3, startCtl.y + startCtl.h / 2));
+    await page.mouse.move(sx, sy).catch(() => {});
+    await page.mouse.click(sx, sy).catch(() => {});
+    startClicked.push(startCtl.text);
+    await page.waitForTimeout(500);
+    const stillThere = await startCtl.el
+      .evaluate((node) => {
+        const r = node.getBoundingClientRect();
+        return r.width > 4 && r.height > 4 && node.isConnected;
+      })
+      .catch(() => false);
+    if (stillThere && startClicked.length === 1) {
+      await startCtl.el.click({ timeout: 1500, force: true }).catch(() => {});
+      startClicked.push(`${startCtl.text} (DOM)`);
+    }
+    await page.waitForTimeout(1800);
+  } else if (startClicked.length > 0) {
+    await page.waitForTimeout(1400);
+  }
+
+  // Wait a short time for a lazy game frame (OpenGame / Poki) to appear.
+  for (let i = 0; i < 30; i += 1) {
     const hasBigCanvas = chosen && (chosen.canvases || []).some((c) => c.visible && c.cssWidth >= 120 && c.cssHeight >= 120);
     if (hasBigCanvas) break;
+    if (errorPatternTest(chosen ? chosen.textSample : '')) break;
     await page.waitForTimeout(500);
     states = await collectGameStates(page);
     chosen = chooseGameState(states, game);
@@ -833,8 +868,7 @@ async function runGameCheck(page, target, outDir, jsErrors) {
   const canvasStates = finalChosen ? finalChosen.canvases : [];
   const visibleCanvases = canvasStates.filter((c) => c.visible);
   const hasCanvas = visibleCanvases.length > 0;
-  const errorText = /that did not load|crashed offline|could not load|something on our side failed|unpackable|captcha|human verification|access denied/i;
-  const gameErrorShown = errorText.test(endText) || errorText.test(finalChosen ? finalChosen.title : '');
+  const gameErrorShown = errorPatternTest(endText) || errorPatternTest(finalChosen ? finalChosen.title : '');
   const pass = !gameErrorShown && changed && keysSent >= 3 && (hasCanvas ? (canvasChanged || textChanged) : textChanged);
   const result = {
     status: pass ? 'pass' : 'fail',
