@@ -179,9 +179,9 @@ const TARGETS = [
     url: 'https://docs.python.org/3/library/index.html',
   },
   {
-    name: 'gov-ssa-forms',
-    label: 'Social Security benefits and service forms',
-    url: 'https://www.ssa.gov/forms/',
+    name: 'gov-usagov-benefits',
+    label: 'USA.gov government benefits page',
+    url: 'https://www.usa.gov/benefits',
   },
   {
     name: 'photo-commons-gallery',
