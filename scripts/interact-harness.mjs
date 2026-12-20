@@ -213,6 +213,31 @@ const TARGETS = [
     label: 'National Park Service home page',
     url: 'https://www.nps.gov/index.htm',
   },
+  {
+    name: 'uni-mit',
+    label: 'MIT home page',
+    url: 'https://www.mit.edu/',
+  },
+  {
+    name: 'news-guardian',
+    label: 'The Guardian international news home page',
+    url: 'https://www.theguardian.com/international',
+  },
+  {
+    name: 'museum-artic',
+    label: 'Art Institute of Chicago home page',
+    url: 'https://www.artic.edu/',
+  },
+  {
+    name: 'gov-epa',
+    label: 'U.S. EPA home page',
+    url: 'https://www.epa.gov/',
+  },
+  {
+    name: 'health-who',
+    label: 'World Health Organization home page',
+    url: 'https://www.who.int/',
+  },
 ];
 
 const GAME_TARGETS = [
