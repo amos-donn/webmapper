@@ -53,6 +53,31 @@ const TARGETS = [
     label: 'WolframAlpha app',
     url: 'https://www.wolframalpha.com/',
   },
+  {
+    name: 'wiki-article',
+    label: 'Wikipedia article',
+    url: 'https://en.wikipedia.org/wiki/Web_browser',
+  },
+  {
+    name: 'github-repo',
+    label: 'GitHub repository page',
+    url: 'https://github.com/facebook/react',
+  },
+  {
+    name: 'reddit-thread',
+    label: 'Reddit thread',
+    url: 'https://www.reddit.com/r/AskReddit/comments/7ea62c/husbands_of_reddit_what_was_your_im_so_gonna/',
+  },
+  {
+    name: 'docs-react',
+    label: 'React docs site',
+    url: 'https://react.dev/learn',
+  },
+  {
+    name: 'store-amazon',
+    label: 'Online store product page (Amazon)',
+    url: 'https://www.amazon.com/dp/B07XJ8C8F5',
+  },
 ];
 
 const GAME_TARGETS = [

@@ -492,7 +492,7 @@ async function hydratePendingAssets(
   // needed to open the page; skipping them keeps the pack fast and reliable.
   // Cap the number and total payload of extra assets too: huge galleries or
   // video sites otherwise add tens of megabytes and many round trips.
-  const allWanted = assets.filter((asset) => asset.kind !== 'media');
+  const allWanted = assets.filter((asset) => asset.kind !== 'media' && !/\.m?js(?:[?#]|$)/i.test(asset.url));
   const maxAssets = snapshot.packMode === 'advanced' ? 260 : 180;
   // Load critical assets before the frame starts: scripts, styles, data, fonts
   // and the first images in document order. Lazy images below the first view

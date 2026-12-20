@@ -164,6 +164,9 @@ interface PackContext {
   runtimeUrls: string[];
   scriptChunks: Map<string, string>;
   dynamicCssChunks: Map<string, string>;
+  packedCssUrls: Set<string>;
+  packedScriptUrls: Set<string>;
+  inlinedScriptUrls: Set<string>;
   workers: Map<string, string>;
   workerRefs: Map<string, WorkerRef>;
   workerLoading: Set<string>;
@@ -226,6 +229,19 @@ function reportStageProgress(
   if (ctx.lastProgress.get(stage) === key) return;
   ctx.lastProgress.set(stage, key);
   ctx.onProgress({ stage, done, total });
+}
+
+function isNetlifyHudUrl(url: string): boolean {
+  return /(?:^|\/)\.netlify\/scripts\/hud(?:[?#]|$)/i.test(url);
+}
+
+// License and notice text files show up as string literals in bundled JS.
+// Fetching them during pack waits on slow third-party hosts for data no app
+// needs to start.
+function isStaticDocNoiseUrl(url: string): boolean {
+  if (/\.txt(?:[?#]|$)/i.test(url)) return true;
+  if (/(?:^|\/)(?:licenses?|notices?|copying|copyright|authors|readme)(?:[.\-_/]|$)/i.test(url)) return true;
+  return false;
 }
 
 function isTrackerUrl(url: string): boolean {
@@ -795,7 +811,7 @@ function scanRuntimeCandidates(
     const resolved = resolveHttp(raw.startsWith('//') ? `https:${raw}` : raw, documentBase);
     if (!resolved) return;
     if (resolved === ctx.pageUrl || resolved === ctx.baseUrl) return;
-    if (isTrackerUrl(resolved)) return;
+    if (isTrackerUrl(resolved) || isStaticDocNoiseUrl(resolved)) return;
     if (out.has(resolved)) return;
     out.set(resolved, { url: resolved, method: method.toUpperCase() });
   };
@@ -969,7 +985,7 @@ function collectScriptAssetRefs(
   const scanCode =
     code.length <= 1_200_000 ? code : `${code.slice(0, 600_000)}\n${code.slice(-600_000)}`;
   const ext = ctx.advanced
-    ? 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|glb|gltf|ktx2|hdr|json|html?|wasm|txt|xml|csv|geojson|css'
+    ? 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|glb|gltf|ktx2|hdr|json|html?|xml|csv|geojson|css'
     : 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|glb|gltf|ktx2|hdr|css';
   const re = new RegExp(
     "[\"'`]([^\"'\\s<>]{1,360}?\\.(?:" + ext + ")(?:[?#][^\"'`\\s<>]*)?)[\"'`]",
@@ -984,7 +1000,8 @@ function collectScriptAssetRefs(
     if (/\.html?(?:[?#]|$)/i.test(raw) && /^(?:\/\/|https?:)/i.test(raw) === false && raw.includes('://')) continue;
     const base = raw.startsWith('./') || raw.startsWith('../') ? sourceBase : ctx.baseUrl;
     const resolved = resolveHttp(raw, base);
-    if (!resolved || isTrackerUrl(resolved)) continue;
+    if (!resolved || isTrackerUrl(resolved) || isStaticDocNoiseUrl(resolved)) continue;
+    if (/\.wasm(?:[?#]|$)/i.test(resolved)) continue;
     if (/\/$/.test(resolved)) continue;
     const kind: ResourceKind = /\.wasm(?:[?#]|$)/i.test(resolved)
       ? 'data'
@@ -1508,12 +1525,14 @@ function buildRuntimeShim(
   scripts: Record<string, string>,
   workers: Record<string, string>,
   advanced: boolean,
+  inlinedScripts: string[],
 ): string {
   const pageJson = JSON.stringify(pageUrl).replace(/</g, '\\u003c');
   const entriesJson = escapeJsonForScript(entries);
   const assetsJson = escapeJsonForScript(assets);
   const scriptsJson = escapeJsonForScript(scripts);
   const workersJson = escapeJsonForScript(workers);
+  const inlinedScriptsJson = escapeJsonForScript(inlinedScripts);
   return `<script id="wm-snapshot-runtime">(function(){
 var PAGE_URL=${pageJson};
 var WM_ADVANCED=${advanced ? 'true' : 'false'};
@@ -1521,6 +1540,9 @@ var WM_DATA=${entriesJson};
 var WM_ASSETS=${assetsJson};
 var WM_SCRIPTS=${scriptsJson};
 var WM_WORKERS=${workersJson};
+var WM_INLINED_SCRIPTS=${inlinedScriptsJson};
+var WM_INLINED_PATH={}, WM_INLINED_NAME={};
+(function(){ try{ for(var i=0;i<WM_INLINED_SCRIPTS.length;i++){ var u=WM_INLINED_SCRIPTS[i]; var pu=new URL(u); WM_INLINED_PATH[pu.pathname+pu.search]=u; var bn=decodeURIComponent(pu.pathname.split('/').pop()||''); if(bn) WM_INLINED_NAME[bn]=u; } }catch(e){} })();
 var WM_PENDING=(window.__wmPending&&typeof window.__wmPending==='object')?window.__wmPending:{};
 var WM_PENDING_CSS={};
 function wmStripEmptyFontFaces(){
@@ -2900,11 +2922,13 @@ function scriptUrl(raw,el){
       if(pathAssetIndex[k]) return resolvePendingValue(WM_ASSETS[pathAssetIndex[k]]);
       var b=decodeURIComponent(p.pathname.split('/').pop()||'');
       if(b&&scriptNameIndex[b]) return WM_SCRIPTS[scriptNameIndex[b]];
+      if(WM_INLINED_PATH[k]||WM_INLINED_NAME[b]) return 'data:text/javascript,';
     }catch(e){}
   }
   try{
     var name=decodeURIComponent(s.split('?')[0].split('#')[0].split('/').pop()||'');
     if(name&&scriptNameIndex[name]) return WM_SCRIPTS[scriptNameIndex[name]];
+    if(name&&WM_INLINED_NAME[name]) return 'data:text/javascript,';
   }catch(e){}
   if(WM_ADVANCED){
     if(el&&el.nodeType===1){ el.__wmLateScript=true; el.__wmLateReady=false; }
@@ -4023,6 +4047,9 @@ function createFrameContext(parent: PackContext, pageUrl: string, baseUrl: strin
     runtimeUrls: [],
     scriptChunks: new Map(),
     dynamicCssChunks: new Map(),
+    packedCssUrls: new Set(),
+    packedScriptUrls: new Set(),
+    inlinedScriptUrls: new Set(),
     workers: new Map(),
     workerRefs: new Map(),
     workerLoading: new Set(),
@@ -4443,6 +4470,7 @@ async function packHtml(
         return;
       }
       ctx.stats.stylesheets += 1;
+      ctx.packedCssUrls.add(href);
       task.css = await collectCss(ctx, res.text, res.finalUrl || href, 0, new Set<string>());
     } else {
       const rawCss = task.el.textContent ?? '';
@@ -4520,7 +4548,7 @@ async function packHtml(
     const src = script.getAttribute('src');
     if (!isJs || !src) continue;
     const url = resolveHttp(src, baseUrl);
-    if (!url || isTrackerUrl(url)) continue;
+    if (!url || isTrackerUrl(url) || isNetlifyHudUrl(url)) continue;
     if (isModule) scriptPreloads.push(collectModule(ctx, url, 0));
     else scriptPreloads.push(fetchResource(ctx, url, 'js'));
   }
@@ -4557,6 +4585,13 @@ async function packHtml(
         removedScript += 1;
         continue;
       }
+      // Hosting providers inject a HUD script into pages. The endpoint is not
+      // real page code and can return the page HTML, which broke document.write.
+      if (isNetlifyHudUrl(url)) {
+        script.remove();
+        ctx.stats.skipped += 1;
+        continue;
+      }
       if (isTrackerUrl(url)) {
         script.remove();
         ctx.stats.skipped += 1;
@@ -4565,6 +4600,7 @@ async function packHtml(
       }
       if (isModule) {
         const topUrl = url;
+        ctx.packedScriptUrls.add(topUrl);
         const ok = await collectModule(ctx, topUrl, 0);
         if (!ok) {
           script.remove();
@@ -4610,7 +4646,9 @@ async function packHtml(
         scanRuntimeCandidates(res.text, baseUrl.href, ctx, runtimeCandidates);
         scriptSources.push({ code: res.text, base: res.finalUrl || url });
         inlinedClassicUrls.add(url);
-        if (res.finalUrl) inlinedClassicUrls.add(res.finalUrl);
+        ctx.packedScriptUrls.add(url);
+        ctx.inlinedScriptUrls.add(url);
+        if (res.finalUrl) { inlinedClassicUrls.add(res.finalUrl); ctx.packedScriptUrls.add(res.finalUrl); ctx.inlinedScriptUrls.add(res.finalUrl); }
         inlinedClassicLengths.add(res.text.length);
         // Inline scripts have an empty document.currentScript.src. Bundlers
         // such as Turbopack read that URL to find their chunk path and throw
@@ -4937,7 +4975,7 @@ async function packHtml(
   if (ctx.advanced) {
     const dataSeeds = [...assetWanted.entries()]
       .filter(([url, kind]) =>
-        kind === 'data' && /\.(?:json|html?|txt|xml|csv|geojson)(?:[?#]|$)/i.test(url) && !isTrackerUrl(url),
+        kind === 'data' && /\.(?:json|html?|xml|csv|geojson)(?:[?#]|$)/i.test(url) && !isTrackerUrl(url) && !isStaticDocNoiseUrl(url),
       )
       .slice(0, 48);
     const nestedAssets = new Map<string, ResourceKind>();
@@ -4976,6 +5014,15 @@ async function packHtml(
     addNote(ctx, 'Some extra images or fonts were left out to keep this page light.');
   }
 
+  // Stylesheets already handled by the packer (inlined links or dynamic CSS
+  // chunks) must not be queued again as pending assets.
+  for (const cssUrl of ctx.packedCssUrls) {
+    if (!ctx.assetDataUrls.has(cssUrl)) ctx.assetDataUrls.set(cssUrl, 'data:text/css,');
+  }
+  for (const cssUrl of ctx.dynamicCssChunks.keys()) {
+    if (!ctx.assetDataUrls.has(cssUrl)) ctx.assetDataUrls.set(cssUrl, 'data:text/css,');
+  }
+
   // Binary assets (images, fonts, icons, media) are fetched by the browser in
   // small stateless batches after the page is packed. That keeps each Worker
   // invocation under Cloudflare's subrequest limit even on media-heavy pages.
@@ -4983,6 +5030,8 @@ async function packHtml(
   for (let index = 0; index < orderedAssets.length; index += 1) {
     const [url, hintKind] = orderedAssets[index];
     if (ctx.assetDataUrls.has(url)) continue;
+    if (/\.m?js(?:[?#]|$)/i.test(url)) continue;
+    if (ctx.scriptChunks.has(url) || ctx.packedScriptUrls.has(url) || ctx.moduleSources.has(url) || ctx.workers.has(url) || ctx.runtimeEntries[url]) continue;
     const kind = guessKind(url, hintKind);
     // Audio and video files are often many megabytes and are not needed to
     // start a page. Do not queue them up front: a huge media list made packs
@@ -5249,6 +5298,7 @@ async function packHtml(
     scriptChunkUrls,
     workerUrls,
     ctx.advanced,
+    [...ctx.inlinedScriptUrls],
   );
   const framesBoot =
     Object.keys(frameDocs).length > 0
@@ -5647,6 +5697,9 @@ async function runSnapshotPack(
     runtimeUrls: [],
     scriptChunks: new Map(),
     dynamicCssChunks: new Map(),
+    packedCssUrls: new Set(),
+    packedScriptUrls: new Set(),
+    inlinedScriptUrls: new Set(),
     workers: new Map(),
     workerRefs: new Map(),
     workerLoading: new Set(),

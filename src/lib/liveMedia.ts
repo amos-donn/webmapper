@@ -20,7 +20,16 @@ export interface WsRelayPayload {
   status?: number;
   messages?: WsRelayMessage[];
   error?: string;
+  sessionId?: string;
+  reused?: boolean;
+  socketOpened?: boolean;
+  closed?: boolean;
 }
+
+// The relay keeps one upstream WebSocket per page origin + endpoint. A second
+// page on the same origin gets its open call answered by the existing session
+// instead of dialing a new upstream socket.
+const wsRelaySessions = new Map<string, string>();
 
 export async function relayWebSocketRequest(
   rawUrl: string,
@@ -29,6 +38,7 @@ export async function relayWebSocketRequest(
   messageBase64?: string,
   binary?: boolean,
 ): Promise<WsRelayPayload | null> {
+  const sessionKey = `${origin}|${rawUrl}`;
   try {
     const response = await workerFetch('/api/ws', {
       method: 'POST',
@@ -37,13 +47,20 @@ export async function relayWebSocketRequest(
       body: JSON.stringify({
         url: rawUrl,
         origin,
+        ...(wsRelaySessions.has(sessionKey) ? { sessionId: wsRelaySessions.get(sessionKey) } : {}),
         ...(message ? { message } : {}),
         ...(messageBase64 ? { messageBase64 } : {}),
         ...(binary ? { binary: true } : {}),
       }),
     });
     if (!response.ok) return null;
-    return (await response.json()) as WsRelayPayload;
+    const payload = (await response.json()) as WsRelayPayload;
+    if (payload && payload.ok && payload.sessionId && !payload.closed) {
+      wsRelaySessions.set(sessionKey, payload.sessionId);
+    } else if (payload && !payload.ok) {
+      wsRelaySessions.delete(sessionKey);
+    }
+    return payload;
   } catch {
     return null;
   }
