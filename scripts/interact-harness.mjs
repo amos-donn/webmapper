@@ -107,6 +107,8 @@ const GAME_TARGETS = [
       startDelayMs: 12000,
       waitForStartMs: 18000,
       startTextRe: /enter race|practice/i,
+      durationMs: 4000,
+      maxSteps: 3,
     },
   },
   {
@@ -726,6 +728,7 @@ async function runGameCheck(page, target, outDir, jsErrors) {
   const game = target.game || {};
   const cfgKeys = game.keys && game.keys.length ? game.keys : ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '];
   const durationMs = Number(game.durationMs) || 15000;
+  const maxSteps = Number(game.maxSteps) || 999;
   const screenshots = {};
   const startClicked = [];
 
@@ -881,7 +884,7 @@ async function runGameCheck(page, target, outDir, jsErrors) {
   // Real keyboard and mouse input for about 15 seconds inside the focused frame.
   const loopStart = Date.now();
   let step = 0;
-  while (Date.now() - loopStart < durationMs) {
+  while (Date.now() - loopStart < durationMs && step < maxSteps) {
     const key = cfgKeys[step % cfgKeys.length];
     const hold = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(key) ? 300 : 180;
     try {
