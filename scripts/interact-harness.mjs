@@ -103,6 +103,16 @@ const TARGETS = [
     label: 'Windy weather map app',
     url: 'https://www.windy.com/',
   },
+  {
+    name: 'app-espn',
+    label: 'ESPN sports app home page',
+    url: 'https://www.espn.com/',
+  },
+  {
+    name: 'app-lastfm',
+    label: 'Last.fm music app home page',
+    url: 'https://www.last.fm/',
+  },
 ];
 
 const GAME_TARGETS = [
