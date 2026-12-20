@@ -499,13 +499,29 @@ async function hydratePendingAssets(
   // Load critical assets before the frame starts: scripts, styles, data, fonts
   // and the first images in document order. Lazy images below the first view
   // are requested by the runtime after the frame is already on screen.
-  const imageCap = snapshot.packMode === 'advanced' ? 14 : 10;
+  const advanced = snapshot.packMode === 'advanced';
+  const imageCap = advanced ? 14 : 10;
+  const fontCap = advanced ? 18 : 12;
+  const iconCap = advanced ? 8 : 6;
+  const dataCssCap = advanced ? 8 : 5;
   const critical: PendingAsset[] = [];
   let criticalImages = 0;
+  let criticalFonts = 0;
+  let criticalIcons = 0;
+  let criticalDataCss = 0;
   for (const asset of allWanted) {
     if (asset.kind === 'image') {
       if (criticalImages >= imageCap) continue;
       criticalImages += 1;
+    } else if (asset.kind === 'font') {
+      if (criticalFonts >= fontCap) continue;
+      criticalFonts += 1;
+    } else if (asset.kind === 'icon') {
+      if (criticalIcons >= iconCap) continue;
+      criticalIcons += 1;
+    } else if (asset.kind === 'data' && /\.css(?:[?#]|$)/i.test(asset.url)) {
+      if (criticalDataCss >= dataCssCap) continue;
+      criticalDataCss += 1;
     }
     if (critical.length >= maxAssets) break;
     critical.push(asset);
