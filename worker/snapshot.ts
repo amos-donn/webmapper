@@ -1980,10 +1980,37 @@ try{
     try{Object.defineProperty(console,cm,{configurable:true,enumerable:true,get:function(){return cf;},set:function(){}});}catch(e){}
   }
 }catch(e){}
+try{
+  window.__wmBlobUrls=window.__wmBlobUrls||{};
+  if(window.URL&&!URL.__wmBlobPatched){
+    var wmOrigCreateObjectURL=URL.createObjectURL;
+    var wmOrigRevokeObjectURL=URL.revokeObjectURL;
+    if(typeof wmOrigCreateObjectURL==='function'){
+      URL.createObjectURL=function(obj){
+        var u=wmOrigCreateObjectURL.call(URL,obj);
+        try{ if(window.__wmBlobUrls&&Object.keys(window.__wmBlobUrls).length<160) window.__wmBlobUrls[u]=obj; }catch(e){}
+        return u;
+      };
+      URL.revokeObjectURL=function(u){
+        try{ if(window.__wmBlobUrls) delete window.__wmBlobUrls[u]; }catch(e){}
+        if(typeof wmOrigRevokeObjectURL==='function'){ try{ return wmOrigRevokeObjectURL.call(URL,u); }catch(e){} }
+      };
+      try{ URL.__wmBlobPatched=true; }catch(e){}
+    }
+  }
+}catch(e){}
 var nativeFetch=window.fetch;
 window.fetch=function(input,init){
   var method=(init&&init.method)||(input&&input.method)||'GET';
   var raw=(input&&typeof input==='object'&&input.url)?input.url:String(input);
+  if(/^blob:/i.test(raw)){
+    var wmFetchBlob=window.__wmBlobUrls&&window.__wmBlobUrls[raw];
+    if(wmFetchBlob&&typeof wmFetchBlob.arrayBuffer==='function'){
+      return wmFetchBlob.arrayBuffer().then(function(buf){
+        return new Response(buf,{status:200,statusText:'OK',headers:{'Content-Type':wmFetchBlob.type||'application/octet-stream'}});
+      },function(){ return new Response('',{status:404,statusText:'Not Found'}); });
+    }
+  }
   var entry=lookup(raw,method);
   if(entry){return Promise.resolve(entryToResponse(entry));}
   var m=String(method||'GET').toUpperCase();
@@ -2063,6 +2090,15 @@ FakeXHR.prototype._deliver=function(entry){
 };
 FakeXHR.prototype.send=function(body){
   var self=this;
+  if(/^blob:/i.test(this._url)){
+    var wmXhrBlob=window.__wmBlobUrls&&window.__wmBlobUrls[this._url];
+    if(wmXhrBlob&&typeof wmXhrBlob.arrayBuffer==='function'){
+      wmXhrBlob.arrayBuffer().then(function(buf){
+        self._deliver({status:200,mime:wmXhrBlob.type||'application/octet-stream',bytes:new Uint8Array(buf),text:''});
+      },function(){ self._deliver(null); });
+      return;
+    }
+  }
   var entry=lookup(this._url,this._method);
   if(entry){this._deliver(entry);return;}
   var m=String(this._method||'GET').toUpperCase();
@@ -2497,7 +2533,134 @@ try{
   },true);
 }catch(e){}
 try{
-  if(navigator.serviceWorker&&navigator.serviceWorker.register){navigator.serviceWorker.register=function(){return Promise.reject(new Error('Offline snapshot'));};}
+  if(navigator.serviceWorker&&navigator.serviceWorker.register){
+    var wmSwReg={scope:'/',installing:null,waiting:null,active:null,updateViaCache:'none',update:function(){return Promise.resolve();},unregister:function(){return Promise.resolve(true);}};
+    navigator.serviceWorker.register=function(){return Promise.resolve(wmSwReg);};
+    try{ navigator.serviceWorker.getRegistrations=function(){return Promise.resolve([]);}; }catch(e){}
+    try{ navigator.serviceWorker.getRegistration=function(){return Promise.resolve(undefined);}; }catch(e){}
+    try{ Object.defineProperty(navigator.serviceWorker,'ready',{configurable:true,get:function(){return Promise.resolve(wmSwReg);}}); }catch(e){}
+  }
+}catch(e){}
+try{
+  window.__wmCanvasContexts=[];
+  if(window.HTMLCanvasElement&&HTMLCanvasElement.prototype){
+    var wmOrigGetContext=HTMLCanvasElement.prototype.getContext;
+    if(typeof wmOrigGetContext==='function'){
+      HTMLCanvasElement.prototype.getContext=function(type){
+        var args=Array.prototype.slice.call(arguments);
+        var idx=-1;
+        try{ var all=document.getElementsByTagName('canvas'); for(var i=0;i<all.length;i++){ if(all[i]===this){ idx=i; break; } } }catch(e){}
+        var ctx=null, err='';
+        try{ ctx=wmOrigGetContext.apply(this,args); }catch(e){ err=String(e&&e.message||e); }
+        try{ if(window.__wmCanvasContexts.length<60) window.__wmCanvasContexts.push({type:String(type||''),ok:!!ctx,error:err,canvasIndex:idx}); }catch(e){}
+        if(!ctx && err) throw new Error(err);
+        return ctx;
+      };
+    }
+  }
+}catch(e){}
+try{
+  window.__wmAudioContexts=[];
+  var wmNativeAC=window.AudioContext||window.webkitAudioContext;
+  var wmAudioGestureBound=false;
+  var wmResumeAudio=function(){
+    try{
+      var list=window.__wmAudioContexts||[];
+      for(var i=0;i<list.length;i++){
+        var c=list[i];
+        if(c&&c.state==='suspended'&&typeof c.resume==='function'){
+          try{ var pr=c.resume(); if(pr&&pr.catch) pr.catch(function(){}); }catch(e){}
+        }
+      }
+    }catch(e){}
+  };
+  var wmBindAudioGesture=function(){
+    if(wmAudioGestureBound) return; wmAudioGestureBound=true;
+    var types=['pointerdown','mousedown','touchstart','keydown'];
+    for(var i=0;i<types.length;i++){
+      try{ window.addEventListener(types[i],wmResumeAudio,{capture:true,passive:true}); }catch(e){ try{window.addEventListener(types[i],wmResumeAudio,true);}catch(x){} }
+      try{ document.addEventListener(types[i],wmResumeAudio,true); }catch(e){}
+    }
+  };
+  if(typeof wmNativeAC==='function'){
+    wmBindAudioGesture();
+    var WMAudioContext=function(){
+      var args=Array.prototype.slice.call(arguments);
+      var ctx;
+      try{ ctx=args.length?new wmNativeAC(args[0]):new wmNativeAC(); }catch(e){ ctx=new wmNativeAC(); }
+      try{
+        ctx.__wmKind='AudioContext';
+        window.__wmAudioContexts.push(ctx);
+        if(window.__wmAudioContexts.length>16) window.__wmAudioContexts.shift();
+        if(ctx.state==='suspended'&&typeof ctx.resume==='function'){ try{ var pr=ctx.resume(); if(pr&&pr.catch) pr.catch(function(){}); }catch(e){} }
+      }catch(e){}
+      return ctx;
+    };
+    WMAudioContext.prototype=wmNativeAC.prototype;
+    try{ Object.setPrototypeOf(WMAudioContext,wmNativeAC); }catch(e){}
+    window.AudioContext=WMAudioContext;
+    if(window.webkitAudioContext) window.webkitAudioContext=WMAudioContext;
+  }
+}catch(e){}
+try{
+  window.__wmFullscreenEl=null;
+  var wmFsPrev=null;
+  var wmFsRestore=function(){
+    try{ if(wmFsPrev&&wmFsPrev.el&&wmFsPrev.el.style){ wmFsPrev.el.style.cssText=wmFsPrev.css; } }catch(e){}
+    wmFsPrev=null;
+  };
+  var wmFsSet=function(el){
+    try{
+      if(wmFsPrev&&wmFsPrev.el!==el) wmFsRestore();
+      if(el&&el.style){
+        if(!wmFsPrev) wmFsPrev={el:el,css:el.style.cssText};
+        el.style.position='fixed'; el.style.left='0'; el.style.top='0'; el.style.width='100vw'; el.style.height='100vh'; el.style.maxWidth='none'; el.style.maxHeight='none'; el.style.margin='0'; el.style.zIndex='2147483646'; el.style.background='#000';
+      }
+      window.__wmFullscreenEl=el||null;
+      try{ document.dispatchEvent(new Event('fullscreenchange')); document.dispatchEvent(new Event('webkitfullscreenchange')); }catch(e){}
+      try{ if(typeof document.onfullscreenchange==='function') document.onfullscreenchange(new Event('fullscreenchange')); }catch(e){}
+    }catch(e){}
+  };
+  var wmRequestFs=function(){ wmFsSet(this); try{return Promise.resolve();}catch(e){return undefined;} };
+  if(window.Element&&Element.prototype){
+    try{ Object.defineProperty(Element.prototype,'requestFullscreen',{configurable:true,writable:true,value:wmRequestFs}); }catch(e){ Element.prototype.requestFullscreen=wmRequestFs; }
+    try{ Element.prototype.webkitRequestFullscreen=wmRequestFs; }catch(e){}
+    try{ Element.prototype.webkitRequestFullScreen=wmRequestFs; }catch(e){}
+    try{ Element.prototype.mozRequestFullScreen=wmRequestFs; }catch(e){}
+    try{ Element.prototype.msRequestFullscreen=wmRequestFs; }catch(e){}
+  }
+  var wmExitFs=function(){ wmFsSet(null); wmFsRestore(); try{return Promise.resolve();}catch(e){return undefined;} };
+  try{ if(window.Document&&Document.prototype){ Document.prototype.exitFullscreen=wmExitFs; Document.prototype.webkitExitFullscreen=wmExitFs; Document.prototype.webkitCancelFullScreen=wmExitFs; } }catch(e){}
+  try{ document.exitFullscreen=wmExitFs; }catch(e){}
+  try{ Object.defineProperty(Document.prototype,'fullscreenEnabled',{configurable:true,get:function(){return true;}}); }catch(e){}
+  try{ Object.defineProperty(Document.prototype,'webkitFullscreenEnabled',{configurable:true,get:function(){return true;}}); }catch(e){}
+  try{ Object.defineProperty(Document.prototype,'fullscreenElement',{configurable:true,get:function(){return window.__wmFullscreenEl;}}); }catch(e){}
+  try{ Object.defineProperty(Document.prototype,'webkitFullscreenElement',{configurable:true,get:function(){return window.__wmFullscreenEl;}}); }catch(e){}
+}catch(e){}
+try{
+  window.__wmPointerLockEl=null;
+  var wmPointerSet=function(el){
+    try{
+      window.__wmPointerLockEl=el||null;
+      try{ document.dispatchEvent(new Event('pointerlockchange')); document.dispatchEvent(new Event('webkitpointerlockchange')); }catch(e){}
+      try{ if(typeof document.onpointerlockchange==='function') document.onpointerlockchange(new Event('pointerlockchange')); }catch(e){}
+    }catch(e){}
+  };
+  if(window.Element&&Element.prototype){
+    var wmReqPL=function(){ wmPointerSet(this); try{return Promise.resolve();}catch(e){return undefined;} };
+    try{ Object.defineProperty(Element.prototype,'requestPointerLock',{configurable:true,writable:true,value:wmReqPL}); }catch(e){ Element.prototype.requestPointerLock=wmReqPL; }
+    try{ Element.prototype.webkitRequestPointerLock=wmReqPL; }catch(e){}
+    try{ Element.prototype.mozRequestPointerLock=wmReqPL; }catch(e){}
+  }
+  var wmExitPL=function(){ wmPointerSet(null); };
+  try{ if(window.Document&&Document.prototype){ Document.prototype.exitPointerLock=wmExitPL; Document.prototype.webkitExitPointerLock=wmExitPL; Document.prototype.mozExitPointerLock=wmExitPL; } }catch(e){}
+  try{ document.exitPointerLock=wmExitPL; }catch(e){}
+  try{ Object.defineProperty(Document.prototype,'pointerLockElement',{configurable:true,get:function(){return window.__wmPointerLockEl;}}); }catch(e){}
+  try{ Object.defineProperty(Document.prototype,'webkitPointerLockElement',{configurable:true,get:function(){return window.__wmPointerLockEl;}}); }catch(e){}
+}catch(e){}
+try{
+  document.addEventListener('pointerdown',function(){ try{window.focus();}catch(e){} },true);
+  document.addEventListener('mousedown',function(){ try{window.focus();}catch(e){} },true);
 }catch(e){}
 function installScrollStyle(){
   if(wmScrollStyle) return;

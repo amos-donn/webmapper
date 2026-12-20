@@ -15,6 +15,7 @@
 
 import { chromium } from 'playwright';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -54,6 +55,49 @@ const TARGETS = [
   },
 ];
 
+const GAME_TARGETS = [
+  {
+    name: 'game-poki',
+    label: 'Poki 2048 game',
+    url: 'https://poki.com/en/g/2048',
+    game: {
+      keys: ['ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown'],
+      clicks: 4,
+      titleRe: /2048/i,
+    },
+  },
+  {
+    name: 'game-opengame',
+    label: 'OpenGame: Clouds of Oraya',
+    url: 'https://opengame.io/@opus/clouds-of-oraya?play=1',
+    game: {
+      keys: ['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'w', 'a', 's', 'd'],
+      clicks: 4,
+      titleRe: /Clouds of Oraya/i,
+    },
+  },
+  {
+    name: 'game-2048',
+    label: '2048 on its own site',
+    url: 'https://play2048.co/',
+    game: {
+      keys: ['ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowUp'],
+      clicks: 2,
+      titleRe: /2048/i,
+    },
+  },
+  {
+    name: 'game-webgl',
+    label: 'Browser Racer WebGL 3D game',
+    url: 'https://browserracer.com/',
+    game: {
+      keys: ['ArrowUp', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'w', 'a', 'd', ' ', 'ArrowUp'],
+      clicks: 4,
+      titleRe: /Browser Racer/i,
+    },
+  },
+];
+
 const CALL_TYPE_TARGET = {
   name: 'call-types',
   label: 'Call-type audit (synthetic calls inside the snapshot frame)',
@@ -85,7 +129,7 @@ function parseArgs() {
     else if (arg === '--youtube-url') options.youtubeUrl = args[++i];
     else if (arg === '--headed') options.headed = true;
     else if (arg === '--help' || arg === '-h') {
-      console.log('Usage: node scripts/interact-harness.mjs [--label name] [--base url] [--api url] [--only target1,target2] [--youtube-url url] [--settle-ms ms] [--timeout-ms ms] [--out dir]');
+      console.log('Usage: node scripts/interact-harness.mjs [--label name] [--base url] [--api url] [--only target1,target2|games] [--youtube-url url] [--settle-ms ms] [--timeout-ms ms] [--out dir]');
       process.exit(0);
     }
   }
@@ -507,6 +551,320 @@ async function playMediaInFrames(page, outDir, slug) {
   };
 }
 
+
+function hashBuffer(buffer) {
+  return createHash('sha1').update(buffer).digest('hex').slice(0, 16);
+}
+
+async function collectGameStates(page) {
+  const states = [];
+  for (const frame of page.frames()) {
+    if (frame === page.mainFrame()) continue;
+    try {
+      const state = await frame.evaluate(() => {
+        const visible = (el) => {
+          try {
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return r.width > 4 && r.height > 4 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.05;
+          } catch {
+            return false;
+          }
+        };
+        const canvases = [...document.querySelectorAll('canvas')].map((c, index) => {
+          const r = c.getBoundingClientRect();
+          let ctxType = '';
+          let ctxOk = null;
+          try {
+            const recs = Array.isArray(window.__wmCanvasContexts) ? window.__wmCanvasContexts : [];
+            const hit = recs.find((x) => x && x.canvasIndex === index);
+            if (hit) {
+              ctxType = String(hit.type || '');
+              ctxOk = hit.ok === true;
+            }
+          } catch {}
+          return {
+            index,
+            width: c.width,
+            height: c.height,
+            cssWidth: Math.round(r.width),
+            cssHeight: Math.round(r.height),
+            visible: visible(c),
+            ctxType,
+            ctxOk,
+          };
+        });
+        let audio = [];
+        try {
+          audio = (Array.isArray(window.__wmAudioContexts) ? window.__wmAudioContexts : []).map((ctx) => ({
+            state: String(ctx.state || ''),
+            sampleRate: Number(ctx.sampleRate) || 0,
+            type: String(ctx.__wmKind || 'AudioContext'),
+          }));
+        } catch {}
+        const text = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\s+/g, ' ').trim();
+        return {
+          url: String(location.href).slice(0, 240),
+          title: String(document.title || '').slice(0, 160),
+          textLength: text.length,
+          textSample: text.slice(0, 240),
+          canvases,
+          canvasContexts: Array.isArray(window.__wmCanvasContexts) ? window.__wmCanvasContexts.slice(0, 20) : [],
+          audio,
+          pointerLock: Boolean(document.pointerLockElement),
+          fullscreen: Boolean(document.fullscreenElement),
+          activeTag: document.activeElement ? document.activeElement.tagName : '',
+          webgl: (() => {
+            try {
+              const c = document.createElement('canvas');
+              const gl = c.getContext('webgl2') || c.getContext('webgl');
+              return Boolean(gl);
+            } catch {
+              return false;
+            }
+          })(),
+        };
+      });
+      let depth = 0;
+      let parent = frame.parentFrame();
+      while (parent) {
+        depth += 1;
+        parent = parent.parentFrame();
+      }
+      states.push({ frame, depth, ...state });
+    } catch {}
+  }
+  return states;
+}
+
+function chooseGameState(states, game) {
+  let best = null;
+  let bestScore = -1;
+  for (const state of states) {
+    const visibleCanvases = (state.canvases || []).filter((c) => c.visible && c.cssWidth >= 48 && c.cssHeight >= 48);
+    const canvasArea = visibleCanvases.reduce((sum, c) => sum + c.cssWidth * c.cssHeight, 0);
+    let score = canvasArea;
+    if (game && game.titleRe) {
+      try {
+        const title = String(state.title || '').trim();
+        if (game.titleRe.test(`${title} ${state.textSample} ${state.url}`)) score += 12000;
+        if (title && game.titleRe.test(title) && !/[-|•—–:]/.test(title)) score += 20000;
+      } catch {}
+    }
+    score += (state.depth || 0) * 6000;
+    score += Math.min(state.textLength || 0, 300);
+    if (visibleCanvases.length > 0) score += 4000;
+    if (state.url.startsWith('blob:')) score += 500;
+    if (score > bestScore) {
+      bestScore = score;
+      best = state;
+    }
+  }
+  return best;
+}
+
+async function runGameCheck(page, target, outDir, jsErrors) {
+  const slug = targetSlug(target.name);
+  const game = target.game || {};
+  const cfgKeys = game.keys && game.keys.length ? game.keys : ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '];
+  const durationMs = Number(game.durationMs) || 15000;
+  const screenshots = {};
+  const startClicked = [];
+
+  // Click visible Play / Start controls once in game frames, if present.
+  const startRe = /^(play|play now|start|start game|play game|start racing|race|run|go|click to play|tap to play)$/i;
+  for (const frame of page.frames()) {
+    if (frame === page.mainFrame()) continue;
+    try {
+      const controls = frame.locator('button, a[role="button"], [role="button"], button[type="submit"]');
+      const count = await controls.count();
+      for (let i = 0; i < Math.min(count, 40); i += 1) {
+        if (startClicked.length >= 3) break;
+        const el = controls.nth(i);
+        const info = await el
+          .evaluate((node) => ({
+            text: String(node.innerText || node.getAttribute('aria-label') || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 50),
+            visible: (() => {
+              const r = node.getBoundingClientRect();
+              const cs = getComputedStyle(node);
+              return r.width > 4 && r.height > 4 && cs.display !== 'none' && cs.visibility !== 'hidden';
+            })(),
+          }))
+          .catch(() => null);
+        if (!info || !info.visible || !startRe.test(info.text)) continue;
+        await el.click({ timeout: 1800 }).catch(() => {});
+        startClicked.push(info.text);
+        await page.waitForTimeout(650);
+        break;
+      }
+    } catch {}
+  }
+  if (startClicked.length > 0) await page.waitForTimeout(1400);
+
+  // Wait a short time for a lazy game frame (OpenGame / Poki) to appear.
+  let states = await collectGameStates(page);
+  let chosen = chooseGameState(states, game);
+  for (let i = 0; i < 12; i += 1) {
+    const hasBigCanvas = chosen && (chosen.canvases || []).some((c) => c.visible && c.cssWidth >= 120 && c.cssHeight >= 120);
+    if (hasBigCanvas) break;
+    await page.waitForTimeout(500);
+    states = await collectGameStates(page);
+    chosen = chooseGameState(states, game);
+  }
+
+  let canvasLoc = null;
+  let box = null;
+  if (chosen) {
+    const visibleCanvases = (chosen.canvases || []).filter((c) => c.visible).sort((a, b) => b.cssWidth * b.cssHeight - a.cssWidth * a.cssHeight);
+    if (visibleCanvases.length > 0) {
+      canvasLoc = chosen.frame.locator('canvas').nth(visibleCanvases[0].index);
+      box = await canvasLoc.boundingBox().catch(() => null);
+    }
+    if (!box) {
+      try {
+        const frameEl = await chosen.frame.frameElement();
+        box = await frameEl.boundingBox();
+      } catch {}
+    }
+  }
+  const viewport = page.viewportSize() || { width: 1280, height: 900 };
+  const safeBox = box && box.width > 8 && box.height > 8 ? box : { x: 40, y: 120, width: viewport.width - 80, height: viewport.height - 160 };
+
+  const clickAt = async (dx, dy) => {
+    const x = Math.max(2, Math.min(viewport.width - 3, safeBox.x + safeBox.width / 2 + dx * safeBox.width));
+    const y = Math.max(2, Math.min(viewport.height - 3, safeBox.y + safeBox.height / 2 + dy * safeBox.height));
+    await page.mouse.move(x, y).catch(() => {});
+    await page.mouse.click(x, y).catch(() => {});
+    return { x: Math.round(x), y: Math.round(y) };
+  };
+
+  // First real click focuses the game frame and unlocks audio if the game needs it.
+  let clicksSent = 0;
+  let keysSent = 0;
+  let mouseMoves = 0;
+  const firstClick = await clickAt(0, 0);
+  clicksSent += 1;
+  if (chosen) await chosen.frame.evaluate(() => { try { window.focus(); } catch {} }).catch(() => {});
+  await page.waitForTimeout(400);
+
+  states = await collectGameStates(page);
+  chosen = chooseGameState(states, game) || chosen;
+  const audioStart = states.flatMap((st) => (st.audio || []).map((a) => ({ ...a, frame: st.url })));
+  const startPageBuf = await page.screenshot({ fullPage: false }).catch(() => Buffer.from(''));
+  const startPagePath = path.join(outDir, `${slug}-game-start.png`);
+  if (startPageBuf.length > 0) await writeFile(startPagePath, startPageBuf);
+  screenshots.start = path.relative(ROOT, startPagePath);
+  let startCanvasBuf = null;
+  if (canvasLoc) {
+    startCanvasBuf = await canvasLoc.screenshot({ timeout: 5000 }).catch(() => null);
+    if (startCanvasBuf && startCanvasBuf.length > 0) {
+      const p = path.join(outDir, `${slug}-game-start-canvas.png`);
+      await writeFile(p, startCanvasBuf);
+      screenshots.startCanvas = path.relative(ROOT, p);
+    }
+  }
+  const startText = chosen ? chosen.textSample : '';
+
+  // Real keyboard and mouse input for about 15 seconds inside the focused frame.
+  const loopStart = Date.now();
+  let step = 0;
+  while (Date.now() - loopStart < durationMs) {
+    const key = cfgKeys[step % cfgKeys.length];
+    const hold = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(key) ? 300 : 180;
+    try {
+      await page.keyboard.down(key);
+      await page.waitForTimeout(hold);
+      await page.keyboard.up(key);
+      keysSent += 1;
+    } catch {}
+    if (step % 2 === 0) {
+      const dx = step % 4 === 0 ? -0.22 : 0.22;
+      const dy = step % 6 === 0 ? -0.18 : 0.18;
+      const x = Math.max(2, Math.min(viewport.width - 3, safeBox.x + safeBox.width / 2 + dx * safeBox.width));
+      const y = Math.max(2, Math.min(viewport.height - 3, safeBox.y + safeBox.height / 2 + dy * safeBox.height));
+      await page.mouse.move(x, y).catch(() => {});
+      mouseMoves += 1;
+    }
+    if (step % 3 === 2) {
+      await clickAt(step % 6 === 2 ? 0.2 : -0.2, step % 9 === 2 ? 0.16 : -0.16);
+      clicksSent += 1;
+      await page.waitForTimeout(140);
+    }
+    step += 1;
+    const remaining = durationMs - (Date.now() - loopStart);
+    if (remaining <= 0) break;
+    await page.waitForTimeout(Math.min(220, remaining));
+  }
+  await page.waitForTimeout(300);
+
+  states = await collectGameStates(page);
+  const finalChosen = chooseGameState(states, game) || chosen;
+  const endPageBuf = await page.screenshot({ fullPage: false }).catch(() => Buffer.from(''));
+  const endPagePath = path.join(outDir, `${slug}-game-15s.png`);
+  if (endPageBuf.length > 0) await writeFile(endPagePath, endPageBuf);
+  screenshots.end = path.relative(ROOT, endPagePath);
+  let endCanvasBuf = null;
+  if (canvasLoc) {
+    endCanvasBuf = await canvasLoc.screenshot({ timeout: 5000 }).catch(() => null);
+    if (endCanvasBuf && endCanvasBuf.length > 0) {
+      const p = path.join(outDir, `${slug}-game-15s-canvas.png`);
+      await writeFile(p, endCanvasBuf);
+      screenshots.endCanvas = path.relative(ROOT, p);
+    }
+  }
+  const pageChanged = startPageBuf.length > 0 && endPageBuf.length > 0 && !startPageBuf.equals(endPageBuf);
+  const canvasChanged = Boolean(startCanvasBuf && endCanvasBuf && !startCanvasBuf.equals(endCanvasBuf));
+  const changed = pageChanged || canvasChanged;
+  const endText = finalChosen ? String(finalChosen.textSample || '') : '';
+  const textChanged = endText !== startText;
+  const audioEnd = states.flatMap((st) => (st.audio || []).map((a) => ({ ...a, frame: st.url })));
+  const allAudio = [...audioStart, ...audioEnd];
+  const audioRunning = allAudio.some((a) => a.state === 'running');
+  const canvasStates = finalChosen ? finalChosen.canvases : [];
+  const visibleCanvases = canvasStates.filter((c) => c.visible);
+  const hasCanvas = visibleCanvases.length > 0;
+  const pass = changed && keysSent >= 3 && (hasCanvas ? (canvasChanged || textChanged) : textChanged);
+  const result = {
+    status: pass ? 'pass' : 'fail',
+    changed,
+    pageChanged,
+    canvasChanged,
+    keysSent,
+    clicksSent,
+    mouseMoves,
+    durationMs: Date.now() - loopStart,
+    hasCanvas,
+    canvas: visibleCanvases.slice(0, 4),
+    canvasContexts: finalChosen ? finalChosen.canvasContexts : [],
+    webgl: Boolean(finalChosen && finalChosen.webgl),
+    pointerLock: Boolean(finalChosen && finalChosen.pointerLock),
+    fullscreen: Boolean(finalChosen && finalChosen.fullscreen),
+    audio: {
+      created: allAudio.length > 0,
+      started: audioRunning,
+      start: audioStart,
+      end: audioEnd,
+    },
+    startClicked,
+    focusActiveTag: finalChosen ? finalChosen.activeTag : '',
+    frameUrl: finalChosen ? finalChosen.url : '',
+    frameTitle: finalChosen ? finalChosen.title : '',
+    frameDepth: finalChosen ? finalChosen.depth : 0,
+    startText: startText.slice(0, 200),
+    endText: endText.slice(0, 200),
+    textChanged,
+    startHash: startPageBuf.length ? hashBuffer(startPageBuf) : '',
+    endHash: endPageBuf.length ? hashBuffer(endPageBuf) : '',
+    canvasStartHash: startCanvasBuf && startCanvasBuf.length ? hashBuffer(startCanvasBuf) : '',
+    canvasEndHash: endCanvasBuf && endCanvasBuf.length ? hashBuffer(endCanvasBuf) : '',
+    firstClick,
+    screenshots,
+    jsErrorsAtGame: jsErrors.length,
+    error: pass ? '' : !chosen ? 'No snapshot frame with game content found' : !changed ? 'Screenshot did not change after keyboard and mouse input' : !(hasCanvas ? (canvasChanged || textChanged) : textChanged) ? 'Game frame content did not change after input' : 'Not enough input sent',
+  };
+  return result;
+}
+
 async function runCallTypeAudit(frame) {
   return await frame.evaluate(async () => {
     const out = {};
@@ -836,9 +1194,13 @@ async function runTarget(browser, target, options, outDir) {
     let targetUrl = '';
     let targetMethod = '';
     let bodyContentType = '';
+    let batchItems = null;
     try {
       const post = request.postData();
-      if (pathname === '/api/live-api' && post) {
+      if (pathname === '/api/fetch-assets' && post) {
+        const parsedBody = JSON.parse(post);
+        batchItems = Array.isArray(parsedBody.items) ? parsedBody.items.length : 0;
+      } else if (pathname === '/api/live-api' && post) {
         const parsedBody = JSON.parse(post);
         targetUrl = String(parsedBody.url || '');
         targetMethod = String(parsedBody.method || '');
@@ -865,6 +1227,7 @@ async function runTarget(browser, target, options, outDir) {
       targetUrl: targetUrl.slice(0, 400),
       targetMethod,
       bodyContentType,
+      batchItems,
     };
     apiRequests.push(record);
     requestsById.set(request, record);
@@ -960,6 +1323,7 @@ async function runTarget(browser, target, options, outDir) {
     callTypeResults: null,
     callTypeError: '',
     callTypes: null,
+    game: null,
   };
 
   try {
@@ -1040,6 +1404,13 @@ async function runTarget(browser, target, options, outDir) {
         }
       }
       result.youtubePlayback = await playMediaInFrames(page, outDir, targetSlug(target.name));
+      if (target.game) {
+        try {
+          result.game = await runGameCheck(page, target, outDir, jsErrors);
+        } catch (error) {
+          result.game = { status: 'harness-error', error: String(error && error.message ? error.message : error).slice(0, 400) };
+        }
+      }
       result.status = 'player';
     } else if (status === 'error') {
       result.loadMs = packMs;
@@ -1172,6 +1543,9 @@ async function runTarget(browser, target, options, outDir) {
     result.mediaApiCalls = apiRequests.filter((r) => r.path === '/api/media').length;
     result.mediaApi206 = apiRequests.filter((r) => r.path === '/api/media' && r.status === 206).length;
     result.fetchAssetsCalls = apiRequests.filter((r) => r.path === '/api/fetch-assets').length;
+    const fetchAssetRecords = apiRequests.filter((r) => r.path === '/api/fetch-assets');
+    result.fetchAssetsBatches = fetchAssetRecords.map((r) => r.batchItems);
+    result.fetchAssetsSingleItemCalls = fetchAssetRecords.filter((r) => r.batchItems === 1).length;
     result.frameCalls = apiRequests.filter((r) => r.path === '/api/frame').length;
 
     // Basic screenshot/content heuristic; the agent still views the PNGs.
@@ -1221,6 +1595,8 @@ function printSummary(results, outDir) {
     if (r.ui?.stats) console.log(`Packed UI stats: ${r.ui.stats}`);
     if (r.ui?.blockedCount) console.log(`UI blocked count: ${r.ui.blockedCount}; last: ${r.ui.blockedTitle || ''}`);
     console.log(`JS errors: ${r.jsErrors.length}`);
+    if (r.fetchAssetsCalls !== undefined) console.log(`fetch-assets batching: calls=${r.fetchAssetsCalls} single-item=${r.fetchAssetsSingleItemCalls ?? 'n/a'} sizes=${JSON.stringify((r.fetchAssetsBatches || []).filter((n) => n !== null))}`);
+    if (r.game) console.log(`Game: ${r.game.status} changed=${r.game.changed} pageChanged=${r.game.pageChanged} canvasChanged=${r.game.canvasChanged} textChanged=${r.game.textChanged} keys=${r.game.keysSent} clicks=${r.game.clicksSent} hasCanvas=${r.game.hasCanvas} audio=${JSON.stringify(r.game.audio)} screenshots=${JSON.stringify(r.game.screenshots)}${r.game.error ? ` error=${r.game.error}` : ''}`);
     if (r.youtubePlayback) {
       console.log(`YouTube/media: videoFrames=${r.youtubePlayback.videoFrames} 5s=` + JSON.stringify(r.youtubePlayback.playback5s) + ` 20s=` + JSON.stringify(r.youtubePlayback.playback20s));
       if (r.youtubePlayback.screenshots) console.log(`Playback screenshots: ${JSON.stringify(r.youtubePlayback.screenshots)}`);
@@ -1246,12 +1622,16 @@ async function main() {
   const baseTargets = options.youtubeUrl
     ? TARGETS.map((t) => (t.name === 'youtube' ? { ...t, url: options.youtubeUrl } : t))
     : TARGETS;
-  const allTargets = [...baseTargets, CALL_TYPE_TARGET];
-  const targets = options.only
-    ? allTargets.filter((t) => options.only.includes(t.name) || options.only.includes(targetSlug(t.name)))
+  const allTargets = [...baseTargets, ...GAME_TARGETS, CALL_TYPE_TARGET];
+  const gameNames = GAME_TARGETS.map((t) => t.name);
+  const wanted = options.only
+    ? options.only.flatMap((name) => (name === 'games' ? gameNames : [name]))
+    : null;
+  const targets = wanted
+    ? allTargets.filter((t) => wanted.includes(t.name) || wanted.includes(targetSlug(t.name)))
     : baseTargets;
   if (targets.length === 0) {
-    console.error('No matching targets. Names: ' + TARGETS.map((t) => t.name).join(', '));
+    console.error('No matching targets. Names: ' + [...TARGETS, ...GAME_TARGETS, CALL_TYPE_TARGET].map((t) => t.name).join(', ') + ' or games');
     process.exit(1);
   }
 

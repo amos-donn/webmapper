@@ -511,6 +511,10 @@ export function InteractView({
   const [capturedCount, setCapturedCount] = useState(0);
   const capturedMapRef = useRef<Map<string, CapturedResources>>(new Map());
   const captureInflightRef = useRef<Map<string, Promise<string | null>>>(new Map());
+  const captureQueueRef = useRef<
+    Map<string, { pageUrl: string; assetUrl: string; kind: string; key: string; resolve: (value: string | null) => void }>
+  >(new Map());
+  const captureTimerRef = useRef<number | null>(null);
   const [packError, setPackError] = useState<InteractPackError | null>(null);
   const [progress, setProgress] = useState<PackProgressState>({ steps: {}, active: null });
   const [readerNote, setReaderNote] = useState('');
@@ -973,6 +977,71 @@ export function InteractView({
     [],
   );
 
+  const flushCaptureQueue = useCallback(() => {
+    const queue = captureQueueRef.current;
+    if (queue.size === 0) return;
+    const entries = [...queue.values()];
+    queue.clear();
+    const byPage = new Map<string, typeof entries>();
+    for (const entry of entries) {
+      const list = byPage.get(entry.pageUrl) ?? [];
+      list.push(entry);
+      byPage.set(entry.pageUrl, list);
+    }
+    for (const [pageUrl, items] of byPage) {
+      const batches: Array<typeof items> = [];
+      const isMediaKind = (kind: string, url: string) =>
+        kind === 'media' || /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(url);
+      const nonMedia = items.filter((item) => !isMediaKind(item.kind, item.assetUrl));
+      const media = items.filter((item) => isMediaKind(item.kind, item.assetUrl));
+      for (let i = 0; i < nonMedia.length; i += 12) batches.push(nonMedia.slice(i, i + 12));
+      for (let i = 0; i < media.length; i += 2) batches.push(media.slice(i, i + 2));
+      for (const batch of batches) {
+        void (async () => {
+          const found = new Map<string, string>();
+          try {
+            const response = await workerFetch('/api/fetch-assets', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              cache: 'no-store',
+              body: JSON.stringify({
+                pageUrl,
+                items: batch.map((item) => ({ url: item.assetUrl, kind: item.kind === 'worker' ? 'js' : item.kind })),
+              }),
+            });
+            if (response.ok) {
+              const result = (await response.json()) as {
+                ok?: boolean;
+                results?: Array<{ url?: string; dataUrl?: string }>;
+              };
+              if (result && result.ok === true && Array.isArray(result.results)) {
+                const rows = result.results;
+                for (let i = 0; i < batch.length; i += 1) {
+                  const item = batch[i];
+                  const row =
+                    rows[i] && rows[i].url === item.assetUrl
+                      ? rows[i]
+                      : rows.find((candidate) => candidate && candidate.url === item.assetUrl);
+                  if (row && typeof row.dataUrl === 'string' && row.dataUrl.length > 0) {
+                    found.set(item.key, recordCaptured(pageUrl, item.assetUrl, item.kind, row.dataUrl));
+                  }
+                }
+              }
+            }
+          } catch {
+            // Missing lazy assets stay unresolved and fall back to blank.
+          }
+          for (const item of batch) {
+            const cached = capturedMapRef.current.get(pageUrl)?.assets[item.assetUrl];
+            const dataUrl = found.get(item.key) ?? cached ?? null;
+            captureInflightRef.current.delete(item.key);
+            item.resolve(dataUrl);
+          }
+        })();
+      }
+    }
+  }, [recordCaptured]);
+
   const captureRuntimeFile = useCallback(
     async (pageUrl: string, assetUrl: string, kind: string): Promise<string | null> => {
       const existing = capturedMapRef.current.get(pageUrl)?.assets[assetUrl];
@@ -980,39 +1049,19 @@ export function InteractView({
       const key = `${pageUrl}|${assetUrl}`;
       const pending = captureInflightRef.current.get(key);
       if (pending) return pending;
-      const job = (async (): Promise<string | null> => {
-        try {
-          const response = await workerFetch('/api/fetch-assets', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            cache: 'no-store',
-            body: JSON.stringify({
-              pageUrl,
-              items: [{ url: assetUrl, kind: kind === 'worker' ? 'js' : kind }],
-            }),
-          });
-          const result = (await response.json()) as {
-            ok?: boolean;
-            results?: Array<{ url?: string; dataUrl?: string }>;
-          };
-          const dataUrl =
-            result && Array.isArray(result.results) && result.results.length > 0
-              ? result.results[0]?.dataUrl
-              : undefined;
-          if (typeof dataUrl === 'string' && dataUrl.length > 0) {
-            return recordCaptured(pageUrl, assetUrl, kind, dataUrl);
-          }
-          return null;
-        } catch {
-          return null;
-        } finally {
-          captureInflightRef.current.delete(key);
+      const job = new Promise<string | null>((resolve) => {
+        captureQueueRef.current.set(key, { pageUrl, assetUrl, kind, key, resolve });
+        if (captureTimerRef.current === null) {
+          captureTimerRef.current = window.setTimeout(() => {
+            captureTimerRef.current = null;
+            flushCaptureQueue();
+          }, 35);
         }
-      })();
+      });
       captureInflightRef.current.set(key, job);
       return job;
     },
-    [recordCaptured],
+    [flushCaptureQueue],
   );
 
   useEffect(() => {
@@ -1328,7 +1377,7 @@ export function InteractView({
             while (entryIndex < entries.length) {
               const [entryUrl, entryKind] = entries[entryIndex];
               const isMedia = entryKind === 'media' || /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(entryUrl);
-              const size = isMedia ? 1 : 4;
+              const size = isMedia ? 1 : 8;
               batches.push(entries.slice(entryIndex, entryIndex + size));
               entryIndex += size;
             }
@@ -1378,7 +1427,7 @@ export function InteractView({
               }
             }
           })();
-        }, 120);
+        }, 180);
         return;
       }
       if (data.type === 'navigate') {
@@ -1479,6 +1528,15 @@ export function InteractView({
         missingTimerRef.current = null;
       }
       missingQueueRef.current.clear();
+      if (captureTimerRef.current !== null) {
+        window.clearTimeout(captureTimerRef.current);
+        captureTimerRef.current = null;
+      }
+      for (const item of captureQueueRef.current.values()) {
+        captureInflightRef.current.delete(item.key);
+        item.resolve(null);
+      }
+      captureQueueRef.current.clear();
       missingCacheRef.current.clear();
       missingTriedRef.current.clear();
     };
