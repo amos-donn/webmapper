@@ -96,6 +96,16 @@ const GAME_TARGETS = [
       titleRe: /Browser Racer/i,
     },
   },
+  {
+    name: 'game-marble',
+    label: 'Marble Maze WebGL 3D game',
+    url: 'https://freetoolonline.com/games/marble-maze.html',
+    game: {
+      keys: ['ArrowUp', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'h', 'j', 'k', 'l'],
+      clicks: 3,
+      titleRe: /Marble Maze/i,
+    },
+  },
 ];
 
 const CALL_TYPE_TARGET = {
@@ -823,7 +833,9 @@ async function runGameCheck(page, target, outDir, jsErrors) {
   const canvasStates = finalChosen ? finalChosen.canvases : [];
   const visibleCanvases = canvasStates.filter((c) => c.visible);
   const hasCanvas = visibleCanvases.length > 0;
-  const pass = changed && keysSent >= 3 && (hasCanvas ? (canvasChanged || textChanged) : textChanged);
+  const errorText = /that did not load|crashed offline|could not load|something on our side failed|unpackable|captcha|human verification|access denied/i;
+  const gameErrorShown = errorText.test(endText) || errorText.test(finalChosen ? finalChosen.title : '');
+  const pass = !gameErrorShown && changed && keysSent >= 3 && (hasCanvas ? (canvasChanged || textChanged) : textChanged);
   const result = {
     status: pass ? 'pass' : 'fail',
     changed,
@@ -860,7 +872,7 @@ async function runGameCheck(page, target, outDir, jsErrors) {
     firstClick,
     screenshots,
     jsErrorsAtGame: jsErrors.length,
-    error: pass ? '' : !chosen ? 'No snapshot frame with game content found' : !changed ? 'Screenshot did not change after keyboard and mouse input' : !(hasCanvas ? (canvasChanged || textChanged) : textChanged) ? 'Game frame content did not change after input' : 'Not enough input sent',
+    error: pass ? '' : gameErrorShown ? 'Game frame showed an error or refusal page' : !chosen ? 'No snapshot frame with game content found' : !changed ? 'Screenshot did not change after keyboard and mouse input' : !(hasCanvas ? (canvasChanged || textChanged) : textChanged) ? 'Game frame content did not change after input' : 'Not enough input sent',
   };
   return result;
 }

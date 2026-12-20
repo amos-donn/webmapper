@@ -515,7 +515,7 @@ export function SnapshotScrollView({
     const beatTimer = window.setInterval(() => {
       if (crashedRef.current) return;
       const gap = Date.now() - lastBeatRef.current;
-      if (gap < (readyRef.current ? 5_500 : 12_000)) return;
+      if (gap < (readyRef.current ? 20_000 : 30_000)) return;
       crashedRef.current = true;
       runtimeErrorCallbackRef.current?.({
         heading: 'This page crashed offline',
