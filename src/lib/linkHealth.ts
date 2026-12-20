@@ -1,9 +1,9 @@
 import type { ApiErrorCode, MappedPage, PageError } from '../../shared/types';
 import { canonicalUrlKey, chromeUrlParts } from '../../shared/url';
 
-export type LinkHealthStatus = 'ok' | 'failed' | 'broken';
+type LinkHealthStatus = 'ok' | 'failed' | 'broken';
 
-export interface LinkHealthEntry {
+interface LinkHealthEntry {
   key: string;
   url: string;
   status: LinkHealthStatus;
@@ -32,7 +32,7 @@ const BROKEN_CODES = new Set<ApiErrorCode>([
 ]);
 
 /** A gone or unreadable target is broken; other fetch errors are failed. */
-export function isBrokenError(error?: PageError): boolean {
+function isBrokenError(error?: PageError): boolean {
   return Boolean(error && BROKEN_CODES.has(error.code));
 }
 

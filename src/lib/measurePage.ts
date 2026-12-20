@@ -1,4 +1,4 @@
-export interface RawLinkBox {
+interface RawLinkBox {
   x: number;
   y: number;
   width: number;
@@ -21,7 +21,7 @@ export interface MeasureResult {
 
 export const EMPTY_MEASURE: MeasureResult = { boxes: {}, textRects: [], hasContent: false };
 
-export interface MeasureHandle {
+interface MeasureHandle {
   promise: Promise<MeasureResult>;
   cancel: () => void;
 }

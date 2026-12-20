@@ -17,6 +17,7 @@ import {
   type PagePosition,
 } from '../../shared/types';
 import { canonicalUrlKey, hostOf, siteDomain } from '../../shared/url';
+import { clamp, pagePath } from '../lib/format';
 import { layoutPages } from '../lib/layout';
 import { siteGroups } from '../lib/sites';
 import { Icon, Spinner } from './Icons';
@@ -60,12 +61,12 @@ interface PresentationProps {
   onExit: () => void;
 }
 
-export type ShowMode = 'film' | 'gallery' | 'cube' | 'crawl' | 'free' | 'slide' | 'grid';
-export type ShowTransition = 'cut' | 'glide' | 'pullback' | 'fade';
-export type SelectionOrder = 'map' | 'site' | 'links';
-export type ShowEasing = 'smooth' | 'gentle' | 'snappy' | 'linear';
+type ShowMode = 'film' | 'gallery' | 'cube' | 'crawl' | 'free' | 'slide' | 'grid';
+type ShowTransition = 'cut' | 'glide' | 'pullback' | 'fade';
+type SelectionOrder = 'map' | 'site' | 'links';
+type ShowEasing = 'smooth' | 'gentle' | 'snappy' | 'linear';
 
-export const SHOW_MODES: Array<{ id: ShowMode; label: string; hint: string }> = [
+const SHOW_MODES: Array<{ id: ShowMode; label: string; hint: string }> = [
   { id: 'film', label: 'Film', hint: 'Camera glides through the map' },
   { id: 'gallery', label: 'Gallery', hint: 'Cards come forward one by one' },
   { id: 'cube', label: 'Cube', hint: 'Cards turn on a cube' },
@@ -75,14 +76,14 @@ export const SHOW_MODES: Array<{ id: ShowMode; label: string; hint: string }> = 
   { id: 'grid', label: 'Slide grid', hint: 'One slide in the center, neighbours on four sides' },
 ];
 
-export const SHOW_TRANSITIONS: Array<{ id: ShowTransition; label: string }> = [
+const SHOW_TRANSITIONS: Array<{ id: ShowTransition; label: string }> = [
   { id: 'cut', label: 'Cut' },
   { id: 'glide', label: 'Glide' },
   { id: 'pullback', label: 'Pull back' },
   { id: 'fade', label: 'Fade' },
 ];
 
-export const ORDER_OPTIONS: Array<{ id: SelectionOrder; label: string }> = [
+const ORDER_OPTIONS: Array<{ id: SelectionOrder; label: string }> = [
   { id: 'map', label: 'Map order' },
   { id: 'site', label: 'Site by site' },
   { id: 'links', label: 'Along links' },
@@ -94,10 +95,6 @@ const EASING_OPTIONS: Array<{ id: ShowEasing; label: string; css: string }> = [
   { id: 'snappy', label: 'Snappy', css: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
   { id: 'linear', label: 'Linear', css: 'linear' },
 ];
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 const FREE_MIN_SCALE = 0.03;
 const FREE_MAX_SCALE = 4;
@@ -152,15 +149,6 @@ function pageTitle(page: MappedPage): string {
   if (page.status === 'ok' && page.data?.title) return page.data.title;
   if (page.status === 'loading') return `Reading ${hostOf(page.url)}`;
   return hostOf(page.url);
-}
-
-function pagePath(page: MappedPage): string {
-  try {
-    const parsed = new URL(page.url);
-    return `${parsed.pathname || '/'}${parsed.search}`;
-  } catch {
-    return '/';
-  }
 }
 
 function orderPages(pages: MappedPage[], order: SelectionOrder): MappedPage[] {

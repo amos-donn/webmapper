@@ -4,13 +4,13 @@ import { crawlLinkAllowed, pageDepthMap, type CrawlScope } from './crawlScope';
 
 export type PageDraft = Omit<MappedPage, 'order' | 'col'>;
 
-export interface MapState {
+interface MapState {
   pages: MappedPage[];
   queue: QueueItem[];
   selectedId: string | null;
 }
 
-export type MapAction =
+type MapAction =
   | { type: 'reset' }
   | {
       type: 'pageLoaded';

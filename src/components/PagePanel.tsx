@@ -43,7 +43,8 @@ import {
   type RawLinkBoxes,
   type RawTextRect,
 } from '../lib/measurePage';
-import { assignLaneLevels, fmt, roundedPolyline } from '../lib/path';
+import { fmt } from '../lib/format';
+import { assignLaneLevels, roundedPolyline } from '../lib/path';
 import type { TargetLookup } from '../lib/mapState';
 import type { RenderFallback } from '../lib/settings';
 import { EMPTY_PAGE_NOTE, pageHasNoText } from '../lib/pageText';

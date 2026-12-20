@@ -1,6 +1,7 @@
 import { memo, useMemo, type CSSProperties } from 'react';
 import type { Block, CardItem, InlineRun, PageData, PageLink } from '../../shared/types';
 import { CARD_INNER_WIDTH, CHROME_HEIGHT } from '../../shared/types';
+import { clamp } from '../lib/format';
 
 interface PagePreviewProps {
   data: PageData;
@@ -137,10 +138,6 @@ interface WirePlan {
   stripRows: number[][];
   stripHeight: number;
   innerHeight: number;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
 }
 
 function packRuns(runs: InlineRun[] | undefined, opts: PackOptions): Packed {

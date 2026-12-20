@@ -1,9 +1,9 @@
 export type Theme = 'light' | 'dark';
 
 /** Theme preference chosen by the user. Separate from saved maps and scrapes. */
-export const THEME_KEY = 'webmapper.theme';
+const THEME_KEY = 'webmapper.theme';
 
-export function systemTheme(): Theme {
+function systemTheme(): Theme {
   try {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   } catch {
@@ -11,7 +11,7 @@ export function systemTheme(): Theme {
   }
 }
 
-export function readStoredTheme(): Theme | null {
+function readStoredTheme(): Theme | null {
   try {
     const value = window.localStorage.getItem(THEME_KEY);
     return value === 'dark' || value === 'light' ? value : null;

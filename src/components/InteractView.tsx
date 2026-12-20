@@ -375,15 +375,6 @@ function pathLabel(url: string): string {
   }
 }
 
-function shortPath(url: string): string {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.hostname.replace(/^www\./, '')}${parsed.pathname}${parsed.search}`;
-  } catch {
-    return url;
-  }
-}
-
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
   if (bytes < 1024) return `${bytes} B`;
@@ -446,7 +437,7 @@ function linksFromSnapshot(snapshot: PageSnapshot): OutboundLink[] {
       }
       if (!resolved || resolved === here || seen.has(resolved)) continue;
       seen.add(resolved);
-      out.push({ url: resolved, text: linkLabelFromAnchor(anchor, shortPath(resolved)) });
+      out.push({ url: resolved, text: linkLabelFromAnchor(anchor, pathLabel(resolved)) });
       if (out.length >= MAX_OUTBOUND_LINKS) break;
     }
   } catch {
@@ -476,7 +467,7 @@ function linksFromRuntime(raw: unknown): OutboundLink[] {
     if (!url || seen.has(url)) continue;
     seen.add(url);
     const text = typeof record.text === 'string' ? record.text.trim() : '';
-    out.push({ url, text: (text || shortPath(url)).slice(0, 160) });
+    out.push({ url, text: (text || pathLabel(url)).slice(0, 160) });
     if (out.length >= MAX_OUTBOUND_LINKS) break;
   }
   return out;
@@ -2372,8 +2363,8 @@ export function InteractView({
                         data-interact-link={link.url}
                         title={link.url}
                       >
-                        <span className="interact-link-label">{link.text || shortPath(link.url)}</span>
-                        <span className="interact-link-url">{shortPath(link.url)}</span>
+                        <span className="interact-link-label">{link.text || pathLabel(link.url)}</span>
+                        <span className="interact-link-url">{pathLabel(link.url)}</span>
                       </button>
                     </li>
                   ))}

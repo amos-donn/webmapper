@@ -11,6 +11,7 @@ import {
 } from 'react';
 import type { MappedPage } from '../../shared/types';
 import { hostOf, siteDomain } from '../../shared/url';
+import { pagePath } from '../lib/format';
 import { siteGroups } from '../lib/sites';
 import { Icon, Spinner } from './Icons';
 
@@ -36,15 +37,6 @@ function pageLabel(page: MappedPage): string {
   if (page.status === 'loading') return `Reading ${hostOf(page.url)}`;
   if (page.status === 'error') return hostOf(page.url);
   return hostOf(page.url);
-}
-
-function pagePath(page: MappedPage): string {
-  try {
-    const url = new URL(page.url);
-    return `${url.pathname || '/'}${url.search}`;
-  } catch {
-    return '/';
-  }
 }
 
 function linkCounts(page: MappedPage): { internal: number; external: number; total: number; mapped: number } {

@@ -16,7 +16,6 @@ export type IconName =
   | 'alert'
   | 'info'
   | 'chevronDown'
-  | 'image'
   | 'lock'
   | 'ban'
   | 'file'
@@ -34,8 +33,6 @@ export type IconName =
   | 'trash'
   | 'sun'
   | 'moon'
-  | 'palette'
-  | 'compass'
   | 'scroll'
   | 'arrowLeft'
   | 'dots';
@@ -89,13 +86,6 @@ const ICONS: Record<IconName, ReactNode> = {
     </>
   ),
   chevronDown: <path d="M6.5 9.2l5.5 5.6 5.5-5.6" />,
-  image: (
-    <>
-      <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
-      <circle cx="8.7" cy="9.4" r="1.5" />
-      <path d="M4.2 16.8l4.8-4.8 3.9 3.9 2.8-2.8 4.1 4.1" />
-    </>
-  ),
   lock: (
     <>
       <rect x="5" y="10.4" width="14" height="9.6" rx="2" />
@@ -169,12 +159,6 @@ const ICONS: Record<IconName, ReactNode> = {
     </>
   ),
   moon: <path d="M20 14.6A8.4 8.4 0 0 1 9.4 4 8.5 8.5 0 1 0 20 14.6Z" />,
-  compass: (
-    <>
-      <circle cx="12" cy="12" r="8.6" />
-      <path d="M15.4 8.6l-2 4.8-4.8 2 2-4.8 4.8-2Z" />
-    </>
-  ),
   scroll: (
     <>
       <rect x="7" y="3.5" width="10" height="17" rx="5" />
@@ -187,14 +171,6 @@ const ICONS: Record<IconName, ReactNode> = {
       <circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none" />
       <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
       <circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none" />
-    </>
-  ),
-  palette: (
-    <>
-      <path d="M12 3.6a8.4 8.4 0 100 16.8c1.3 0 1.9-.8 1.9-1.7 0-.7-.4-1.1-.4-1.7 0-.8.6-1.4 1.5-1.4h1.8A3.6 3.6 0 0020.4 12 8.4 8.4 0 0012 3.6Z" />
-      <circle cx="7.8" cy="11.2" r="1" fill="currentColor" stroke="none" />
-      <circle cx="10.1" cy="7.7" r="1" fill="currentColor" stroke="none" />
-      <circle cx="14.2" cy="7.4" r="1" fill="currentColor" stroke="none" />
     </>
   ),
 };

@@ -32,14 +32,14 @@ export interface Bounds {
   height: number;
 }
 
-export interface PageBox {
+interface PageBox {
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
-export type PageBoxMap = Readonly<Record<number, ReadonlyArray<PageBox>>>;
+type PageBoxMap = Readonly<Record<number, ReadonlyArray<PageBox>>>;
 
 export interface RailTag {
   link: PageLink;
@@ -53,7 +53,7 @@ export interface RailTag {
 }
 
 
-export interface RailLayout {
+interface RailLayout {
   internal: RailTag[];
   external: RailTag[];
   internalTotal: number;
@@ -115,7 +115,7 @@ export function cardHeightForData(
   );
 }
 
-export function cardHeightFor(page: MappedPage, expanded = false, enlarged = false): number {
+function cardHeightFor(page: MappedPage, expanded = false, enlarged = false): number {
   if (page.status !== 'ok' || !page.data) return COMPACT_CARD_HEIGHT;
   if (pageHasNoText(page.data)) return COMPACT_CARD_HEIGHT;
   return cardHeightForData(page.data, expanded, enlarged);
@@ -220,7 +220,7 @@ function textWidth(label: string): number {
 }
 
 /** Tag width for a page: wide enough for the longest full link name, capped at 300 px. */
-export function tagWidthForData(data: PageData): number {
+function tagWidthForData(data: PageData): number {
   let longest = 0;
   for (const link of data.links) {
     longest = Math.max(longest, textWidth(link.label));
@@ -326,7 +326,7 @@ export function railLayout(
 }
 
 /** Cards per depth row for a window width (Pass 11 breakpoints). */
-export function cardsPerRowForWidth(width: number): number {
+function cardsPerRowForWidth(width: number): number {
   if (width >= 1200) return 4;
   if (width >= 900) return 3;
   if (width >= 625) return 2;

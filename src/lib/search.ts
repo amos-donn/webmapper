@@ -1,7 +1,7 @@
 import type { MappedPage, PageLink } from '../../shared/types';
 import { chromeUrlParts } from '../../shared/url';
 
-export interface SearchPageItem {
+interface SearchPageItem {
   kind: 'page';
   key: string;
   page: MappedPage;
@@ -12,7 +12,7 @@ export interface SearchPageItem {
   searchText: string;
 }
 
-export interface SearchLinkItem {
+interface SearchLinkItem {
   kind: 'link';
   key: string;
   page: MappedPage;
@@ -26,7 +26,7 @@ export interface SearchLinkItem {
 
 export type SearchItem = SearchPageItem | SearchLinkItem;
 
-export interface SearchIndex {
+interface SearchIndex {
   pages: SearchPageItem[];
   links: SearchLinkItem[];
   totalLinks: number;
@@ -41,17 +41,17 @@ export interface SearchResults {
   searchableLinkCount: number;
 }
 
-export interface TextPart {
+interface TextPart {
   text: string;
   match: boolean;
 }
 
-export function shownUrlOf(page: MappedPage): string {
+function shownUrlOf(page: MappedPage): string {
   const parts = chromeUrlParts(page.url);
   return `${parts.host}${parts.path || '/'}`;
 }
 
-export function cardNumberText(page: MappedPage): string {
+function cardNumberText(page: MappedPage): string {
   return String(page.order + 1).padStart(2, '0');
 }
 

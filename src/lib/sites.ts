@@ -40,7 +40,7 @@ export function siteEntryPage(pages: MappedPage[], site: string): MappedPage | n
   );
 }
 
-export interface SiteRemoval {
+interface SiteRemoval {
   pages: MappedPage[];
   queue: QueueItem[];
   removedPageIds: Set<string>;
@@ -98,7 +98,7 @@ export function pageCountsBySite(pages: MappedPage[]): Map<string, number> {
   return counts;
 }
 
-export function siteHasRoom(
+function siteHasRoom(
   counts: Map<string, number>,
   site: string,
   target: number,

@@ -1,7 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import '@fontsource-variable/inter';
-import '@fontsource-variable/jetbrains-mono';
+import './fonts.css';
 import './styles.css';
 import './styles-pass33.css';
 import './styles-refine.css';

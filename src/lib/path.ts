@@ -1,8 +1,6 @@
-export type Point = [number, number];
+import { fmt } from './format';
 
-export function fmt(value: number): string {
-  return value.toFixed(1);
-}
+type Point = [number, number];
 
 /** Orthogonal polyline with one consistent corner radius at every turn. */
 export function roundedPolyline(input: Point[], radius: number): string {
@@ -41,7 +39,7 @@ export function roundedPolyline(input: Point[], radius: number): string {
   return d;
 }
 
-export interface LaneLine {
+interface LaneLine {
   t: number;
   l: number;
 }

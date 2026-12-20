@@ -1,6 +1,6 @@
 import { MAX_LINKS_PER_PAGE } from '../../shared/types';
 
-export interface ScriptFrameLink {
+interface ScriptFrameLink {
   url: string;
   label: string;
 }
@@ -11,7 +11,7 @@ export interface ScriptFrameContent {
   links: ScriptFrameLink[];
 }
 
-export interface ScriptFrameMessage extends ScriptFrameContent {
+interface ScriptFrameMessage extends ScriptFrameContent {
   phase: 'ready' | 'empty';
 }
 

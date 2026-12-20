@@ -18,6 +18,7 @@ import {
   ROW_GAP,
 } from '../../shared/types';
 import { canonicalUrlKey, hostOf, siteDomain } from '../../shared/url';
+import { clamp, fmt } from '../lib/format';
 import { roundedPolyline } from '../lib/path';
 import {
   boundsOfPositions,
@@ -112,10 +113,6 @@ const SCALE_READOUT_MS = 2200;
 const OVERVIEW_MIN_SCALE = 1;
 const OVERVIEW_MAX_SCALE = 2.5;
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
 function pagePathOf(page: MappedPage): string {
   if (page.data?.path) return page.data.path || '/';
   try {
@@ -158,10 +155,6 @@ function freeCoordinate(
     if (best == null || Math.abs(point - preferred) < Math.abs(best - preferred)) best = point;
   }
   return best;
-}
-
-function fmt(value: number): string {
-  return value.toFixed(1);
 }
 
 // Card-only footprint for fitting several site clusters. Rails are hidden at

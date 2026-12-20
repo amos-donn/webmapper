@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PageData, PageSnapshot, SnapshotErrorCode } from '../../shared/types';
 import { chromeUrlParts, formatNumber, hostOf } from '../../shared/url';
 import { requestPage } from '../lib/api';
+import { readTime } from '../lib/format';
 import { requestSnapshot } from '../lib/snapshot';
 import { Icon, Spinner } from './Icons';
 import { ScrollingPage } from './ScrollingPage';
@@ -54,12 +55,6 @@ const ERROR_FALLBACKS: Partial<Record<SnapshotErrorCode, string>> = {
   worker:
     'The Webmapper Worker had a problem with this page. This is not the site. Try again in a moment or open the live page.',
 };
-
-function readTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(date);
-}
 
 function pathLabel(url: string): string {
   const parts = chromeUrlParts(url);

@@ -1,6 +1,6 @@
 import { workerFetch } from './worker';
 
-export function bytesToBase64(bytes: Uint8Array): string {
+function bytesToBase64(bytes: Uint8Array): string {
   let out = '';
   const chunk = 32768;
   for (let i = 0; i < bytes.length; i += chunk) {
@@ -9,12 +9,12 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(out);
 }
 
-export interface WsRelayMessage {
+interface WsRelayMessage {
   data?: string;
   base64?: string;
 }
 
-export interface WsRelayPayload {
+interface WsRelayPayload {
   ok: boolean;
   opened?: boolean;
   status?: number;

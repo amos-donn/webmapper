@@ -4,7 +4,6 @@ import type {
   PageSnapshot,
   PendingAsset,
   SnapshotResponse,
-  SnapshotStreamEvent,
 } from '../../shared/types';
 import { fetchPackSource, packHtmlInBrowser } from './browserPack';
 import { ignoreRobotsActive } from './settings';
@@ -22,17 +21,6 @@ interface CachedSnapshot {
   cachedAt: number;
 }
 
-interface PendingPack {
-  ok: false;
-  code: 'assets_pending';
-  session?: unknown;
-  sessionToken?: string;
-  pendingCount?: number;
-  message?: string;
-  progress?: PackProgress[];
-}
-
-type SnapshotApiResult = SnapshotResponse | PendingPack;
 
 const memorySnapshots = new Map<string, CachedSnapshot>();
 const inflight = new Map<string, Promise<SnapshotResponse>>();
@@ -74,21 +62,6 @@ function batchPendingAssets(assets: PendingAsset[]): PendingAsset[][] {
 }
 const SNAPSHOT_MEMORY_TTL_MS = 5 * 60 * 1000;
 
-function replayProgress(result: unknown, onProgress?: SnapshotProgressListener): void {
-  if (!onProgress || !result || typeof result !== 'object') return;
-  const list = (result as { progress?: unknown }).progress;
-  if (!Array.isArray(list)) return;
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
-    const entry = item as Partial<PackProgress>;
-    if (typeof entry.stage !== 'string') continue;
-    onProgress({
-      stage: entry.stage,
-      ...(typeof entry.done === 'number' ? { done: entry.done } : {}),
-      ...(typeof entry.total === 'number' ? { total: entry.total } : {}),
-    });
-  }
-}
 
 function snapshotKey(url: string): string {
   try {
@@ -116,120 +89,6 @@ export function frameShellUrl(pageUrl: string, nonce: number): string {
   }
 }
 
-function isPendingPack(result: SnapshotApiResult): result is PendingPack {
-  return !result.ok && (result as { code?: string }).code === 'assets_pending';
-}
-
-async function decodeGzipResponse(response: Response): Promise<unknown> {
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  let text: string;
-  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
-    if (typeof DecompressionStream === 'undefined') throw new Error('gzip unsupported');
-    const body = new Response(bytes).body;
-    if (!body) throw new Error('empty body');
-    text = await new Response(body.pipeThrough(new DecompressionStream('gzip'))).text();
-  } else {
-    text = new TextDecoder().decode(bytes);
-  }
-  return JSON.parse(text);
-}
-
-async function parseSnapshotResult(response: Response): Promise<SnapshotApiResult | null> {
-  let data: unknown;
-  try {
-    if (response.headers.get('x-wm-gzip') === '1' || /\bgzip\b/i.test(response.headers.get('content-encoding') ?? '')) {
-      data = await decodeGzipResponse(response);
-    } else {
-      data = await response.json();
-    }
-  } catch {
-    if (response.status >= 500 || (!response.ok && response.status >= 400)) {
-      return {
-        ok: false,
-        code: 'worker',
-        message:
-          'The Webmapper Worker had a problem packing this page. This is not the site. Try again in a moment, use the static reader, or open the live page.',
-        url: '',
-      };
-    }
-    return null;
-  }
-  if (data && typeof data === 'object' && 'ok' in data) return data as SnapshotApiResult;
-  if (response.status >= 500) {
-    return {
-      ok: false,
-      code: 'worker',
-      message:
-        'The Webmapper Worker had a problem packing this page. This is not the site. Try again in a moment, use the static reader, or open the live page.',
-      url: '',
-    };
-  }
-  return null;
-}
-
-async function parseSnapshotStream(
-  response: Response,
-  onProgress?: SnapshotProgressListener,
-): Promise<SnapshotApiResult | null> {
-  const type = (response.headers.get('content-type') ?? '').toLowerCase();
-  if (!type.includes('application/x-ndjson') || !response.body) {
-    return parseSnapshotResult(response);
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let final: SnapshotApiResult | null = null;
-  const handleLine = (rawLine: string) => {
-    const line = rawLine.trim();
-    if (!line) return;
-    let event: SnapshotStreamEvent | null = null;
-    try {
-      event = JSON.parse(line) as SnapshotStreamEvent;
-    } catch {
-      return;
-    }
-    if (!event || typeof event !== 'object') return;
-    if (event.type === 'progress') {
-      onProgress?.({
-        stage: event.stage,
-        ...(typeof event.done === 'number' ? { done: event.done } : {}),
-        ...(typeof event.total === 'number' ? { total: event.total } : {}),
-      });
-      return;
-    }
-    if (event.type === 'pending') {
-      final = {
-        ok: false,
-        code: 'assets_pending',
-        session: event.session,
-        sessionToken: event.sessionToken,
-        pendingCount: event.pendingCount,
-        message: event.message,
-        ...(Array.isArray(event.progress) ? { progress: event.progress } : {}),
-      };
-      return;
-    }
-    if (event.type === 'result') final = event.response;
-  };
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let newline = buffer.indexOf('\n');
-      while (newline >= 0) {
-        handleLine(buffer.slice(0, newline));
-        buffer = buffer.slice(newline + 1);
-        newline = buffer.indexOf('\n');
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) handleLine(buffer);
-  } finally {
-    reader.releaseLock();
-  }
-  return final;
-}
 
 async function fetchPageInBrowser(
   url: string,
@@ -260,109 +119,6 @@ async function fetchPageInBrowser(
   }
 }
 
-// Large streamed NDJSON responses can be cut short by some edges. Switch large
-// pack sessions to a plain JSON response, which is reliable at the same size.
-// Large pack sessions are sent as plain JSON. Compressing them in the browser
-// added a decompression copy inside the Worker that pushed big pages over its
-// memory limit on the final packing round.
-const GZIP_POST_MIN_CHARS = 9_000_000;
-
-async function gzipRequestBody(text: string): Promise<Blob | null> {
-  try {
-    if (typeof CompressionStream === 'undefined') return null;
-    const encoded = new Blob([text]);
-    if (!encoded.stream) return null;
-    const compressed = encoded.stream().pipeThrough(new CompressionStream('gzip'));
-    const bytes = await new Response(compressed).arrayBuffer();
-    return new Blob([bytes], { type: 'application/json' });
-  } catch {
-    return null;
-  }
-}
-
-export async function driveSnapshotPacking(
-  initial: SnapshotApiResult,
-  url: string,
-  signal: AbortSignal,
-  onProgress?: SnapshotProgressListener,
-): Promise<SnapshotResponse> {
-  let current: SnapshotApiResult | null = initial;
-  for (let round = 0; round < 32 && current && isPendingPack(current); round += 1) {
-    const session = current.session;
-    const sessionToken = current.sessionToken;
-    if (!session && !sessionToken) break;
-    const jsonBody = JSON.stringify(sessionToken ? { sessionToken } : { session });
-    // Plain JSON replies are more reliable than NDJSON streams at the edge for
-    // large pack sessions, so always ask for JSON here.
-    const useStream = false;
-    let jsonBodyOut: BodyInit = jsonBody;
-    const jsonHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-    let compressedBody: Blob | null = null;
-    if (!useStream && jsonBody.length >= GZIP_POST_MIN_CHARS) {
-      compressedBody = await gzipRequestBody(jsonBody);
-      if (compressedBody) {
-        jsonBodyOut = compressedBody;
-        jsonHeaders['X-WM-Encoding'] = 'gzip';
-      }
-    }
-    let next: SnapshotApiResult | null = null;
-    for (let attempt = 0; attempt < 8 && !next; attempt += 1) {
-      try {
-        if (useStream) {
-          const response = await workerFetch('/api/snapshot-continue', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'application/x-ndjson',
-            },
-            cache: 'no-store',
-            body: jsonBody,
-            signal,
-          });
-          next = await parseSnapshotStream(response, onProgress);
-        }
-        if (!next) {
-          const response = await workerFetch('/api/snapshot-continue', {
-            method: 'POST',
-            headers: {
-              ...jsonHeaders,
-              Accept: 'application/json',
-            },
-            cache: 'no-store',
-            body: jsonBodyOut,
-            signal,
-          });
-          next = await parseSnapshotStream(response, onProgress);
-        }
-      } catch {
-        next = null;
-      }
-      if (!next && attempt < 7) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, Math.min(1500, 350 * (attempt + 1))));
-      }
-    }
-    if (!next) break;
-    replayProgress(next, onProgress);
-    current = next;
-  }
-  if (!current) {
-    return {
-      ok: false,
-      code: 'network',
-      message: 'Webmapper lost the connection while packing this page. Try again or use the static reader.',
-      url,
-    };
-  }
-  if (isPendingPack(current)) {
-    return {
-      ok: false,
-      code: 'network',
-      message: 'Webmapper could not finish packing this page. Try again or use the static reader.',
-      url,
-    };
-  }
-  return current as SnapshotResponse;
-}
 
 async function fetchAssetBatch(
   pageUrl: string,
@@ -653,7 +409,7 @@ async function hydratePendingAssets(
   return { ...snapshot, html, stats, notes, pendingAssets: [] };
 }
 
-export interface PackedFrameResult {
+interface PackedFrameResult {
   ok: boolean;
   html?: string;
   reason?: string;

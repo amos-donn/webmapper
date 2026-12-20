@@ -2,7 +2,7 @@ import { applyTheme, type Theme } from './theme';
 
 export type FontId = 'inter' | 'system' | 'helvetica' | 'serif' | 'rounded' | 'mono';
 
-export interface FontOption {
+interface FontOption {
   id: FontId;
   label: string;
   stack: string;
@@ -73,9 +73,9 @@ export type ColorKey =
   | 'shadow'
   | 'edgeStrip';
 
-export type ThemeColors = Record<ColorKey, string>;
+type ThemeColors = Record<ColorKey, string>;
 
-export interface TypographySettings {
+interface TypographySettings {
   font: FontId;
   headingFont: FontId;
   bodyWeight: number;
@@ -92,7 +92,7 @@ export interface ThemeSettings {
   shadowStrength: number;
 }
 
-export interface ColorControl {
+interface ColorControl {
   key: ColorKey;
   label: string;
   group: 'Surfaces' | 'Lines & shadows' | 'Text' | 'Accent, links & buttons' | 'Status' | 'Presentation';
@@ -156,7 +156,7 @@ function makeTheme(
   };
 }
 
-export const LIGHT_PRESET = makeTheme(
+const LIGHT_PRESET = makeTheme(
   'light',
   'light',
   {
@@ -194,7 +194,7 @@ export const LIGHT_PRESET = makeTheme(
   70,
 );
 
-export const DARK_PRESET = makeTheme(
+const DARK_PRESET = makeTheme(
   'dark',
   'dark',
   {
@@ -495,16 +495,16 @@ export const PRESET_NOTES: Record<string, string> = {
   custom: 'Your own colours, fonts and weights, saved in this browser.',
 };
 
-export const THEME_STORAGE_KEY = 'webmapper.customTheme';
-export const THEME_VARS_KEY = 'webmapper.customThemeVars';
-export const THEME_MODE_KEY = 'webmapper.customThemeMode';
-export const THEME_ID_KEY = 'webmapper.customThemeId';
+const THEME_STORAGE_KEY = 'webmapper.customTheme';
+const THEME_VARS_KEY = 'webmapper.customThemeVars';
+const THEME_MODE_KEY = 'webmapper.customThemeMode';
+const THEME_ID_KEY = 'webmapper.customThemeId';
 
 function clampByte(value: number): number {
   return Math.max(0, Math.min(255, Math.round(value)));
 }
 
-export function normalizeHex(value: string): string | null {
+function normalizeHex(value: string): string | null {
   const raw = value.trim().replace(/^#/, '');
   if (/^[0-9a-fA-F]{3}$/.test(raw)) {
     return `#${raw
@@ -517,7 +517,7 @@ export function normalizeHex(value: string): string | null {
   return null;
 }
 
-export function hexToRgb(hex: string): { r: number; g: number; b: number } {
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const normalized = normalizeHex(hex) ?? '#000000';
   const value = parseInt(normalized.slice(1), 16);
   return { r: (value >> 16) & 255, g: (value >> 8) & 255, b: value & 255 };
@@ -529,7 +529,7 @@ export function rgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
 }
 
-export function mixHex(from: string, to: string, amount: number): string {
+function mixHex(from: string, to: string, amount: number): string {
   const a = hexToRgb(from);
   const b = hexToRgb(to);
   const t = Math.max(0, Math.min(1, amount));
@@ -538,7 +538,7 @@ export function mixHex(from: string, to: string, amount: number): string {
     .join('')}`;
 }
 
-export function contrastRatio(a: string, b: string): number {
+function contrastRatio(a: string, b: string): number {
   const lum = (hex: string) => {
     const { r, g, b: blue } = hexToRgb(hex);
     const channel = (value: number) => {
@@ -589,7 +589,7 @@ const CONTRAST_PAIRS: ContrastPair[] = [
   { label: 'Text on accent', fg: 'accentText', bg: 'accent', min: 4.0 },
 ];
 
-export interface ContrastIssue {
+interface ContrastIssue {
   label: string;
   fg: ColorKey;
   bg: ColorKey;
@@ -618,7 +618,7 @@ export function contrastIssues(settings: ThemeSettings): ContrastIssue[] {
 }
 
 /** Move one foreground colour toward black or white until it is readable. */
-export function ensureContrast(fg: string, bg: string, minRatio: number): string {
+function ensureContrast(fg: string, bg: string, minRatio: number): string {
   if (contrastRatio(fg, bg) + 0.01 >= minRatio) return fg;
   const bgLum = contrastRatio(bg, '#000000') > 2.2;
   const target = bgLum ? '#000000' : '#ffffff';
@@ -672,7 +672,7 @@ function fontStack(id: FontId): string {
   return (FONT_OPTIONS.find((option) => option.id === id) ?? FONT_OPTIONS[0]).stack;
 }
 
-export function cssVarsFor(settings: ThemeSettings): Record<string, string> {
+function cssVarsFor(settings: ThemeSettings): Record<string, string> {
   const c = settings.colors;
   const t = settings.typography;
   const strength = Math.max(0, Math.min(100, settings.shadowStrength)) / 100;
@@ -742,7 +742,7 @@ export function cssVarsFor(settings: ThemeSettings): Record<string, string> {
   return vars;
 }
 
-export function normalizeThemeSettings(raw: unknown): ThemeSettings | null {
+function normalizeThemeSettings(raw: unknown): ThemeSettings | null {
   if (!raw || typeof raw !== 'object') return null;
   const input = raw as Record<string, unknown>;
   const base = input.mode === 'dark' ? DARK_PRESET : LIGHT_PRESET;

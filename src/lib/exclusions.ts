@@ -80,7 +80,7 @@ function wildcardRegex(pattern: string): RegExp {
   return new RegExp(escaped, 'i');
 }
 
-export function exclusionMatchesUrl(rule: ExclusionRule, url: string): boolean {
+function exclusionMatchesUrl(rule: ExclusionRule, url: string): boolean {
   if (!rule.value) return false;
   if (rule.kind === 'site') {
     let host: string;
@@ -104,7 +104,7 @@ export function matchesExclusions(url: string, rules: readonly ExclusionRule[]):
 }
 
 /** Remove matching links from a page and keep its counts and link numbers clean. */
-export function filterPageDataLinks(
+function filterPageDataLinks(
   data: PageData,
   rules: readonly ExclusionRule[],
 ): PageData {
@@ -134,7 +134,7 @@ export function filterPageDataLinks(
   };
 }
 
-export interface PrunedMap {
+interface PrunedMap {
   pages: MappedPage[];
   queue: QueueItem[];
   removedPages: number;

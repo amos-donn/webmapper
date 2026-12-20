@@ -16,7 +16,7 @@ export const DEFAULT_CRAWL_SCOPE: CrawlScope = {
 };
 
 /** Clean a path prefix. Accepts a path like /blog/ or a full URL. */
-export function normalizePathPrefix(raw: unknown): string {
+function normalizePathPrefix(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   let text = raw.trim();
   if (!text) return '';
@@ -36,7 +36,7 @@ export function normalizePathPrefix(raw: unknown): string {
 }
 
 /** Clean a maximum depth value. Blank or invalid means no limit. */
-export function normalizeMaxDepth(raw: unknown): number | null {
+function normalizeMaxDepth(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
   const text = typeof raw === 'number' ? String(raw) : String(raw).trim();
   if (!text || !/^\d+$/.test(text)) {
@@ -55,7 +55,7 @@ export function normalizeCrawlScope(raw: unknown): CrawlScope {
   };
 }
 
-export function hasPathRestriction(scope: CrawlScope): boolean {
+function hasPathRestriction(scope: CrawlScope): boolean {
   return Boolean(scope.pathPrefix) && scope.pathPrefix !== '/';
 }
 
@@ -64,7 +64,7 @@ export function hasCrawlRestriction(scope: CrawlScope): boolean {
 }
 
 /** True when a URL path is the prefix or sits under it. */
-export function urlMatchesPathPrefix(url: string, rawPrefix: string): boolean {
+function urlMatchesPathPrefix(url: string, rawPrefix: string): boolean {
   const prefix = normalizePathPrefix(rawPrefix);
   if (!prefix) return true;
   let pathname = '/';

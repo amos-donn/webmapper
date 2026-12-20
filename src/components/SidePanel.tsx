@@ -3,6 +3,7 @@ import type { FetchOutcome, MappedPage, PageData, PageLink } from '../../shared/
 import { PAGE_TARGET_STEP, SITEMAP_PAGE_LIMIT } from '../../shared/types';
 import { chromeUrlParts, fetchPathLabel, formatNumber, hostOf } from '../../shared/url';
 import type { CrossSiteSource } from '../lib/crossLinks';
+import { readTime } from '../lib/format';
 import { EMPTY_PAGE_NOTE, extractedPageText, pageHasNoText } from '../lib/pageText';
 import { Icon, Spinner } from './Icons';
 
@@ -68,12 +69,6 @@ function statusLabel(page: MappedPage): string {
     default:
       return 'Not mapped';
   }
-}
-
-function readTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(date);
 }
 
 function cardLabelFor(page: MappedPage): string {

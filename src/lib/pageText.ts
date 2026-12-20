@@ -3,7 +3,7 @@ import type { Block, InlineRun, PageData } from '../../shared/types';
 /** Quiet note shown when the extracted page has almost no readable text. */
 export const EMPTY_PAGE_NOTE = 'no text on this page';
 /** A page with less extracted text than this is treated as empty. */
-export const EMPTY_TEXT_MIN = 40;
+const EMPTY_TEXT_MIN = 40;
 const NO_CONTENT_PLACEHOLDER = 'This page has no readable content.';
 
 function runsText(runs: InlineRun[] | undefined): string {

@@ -1,6 +1,6 @@
 import { DEFAULT_CARD_DISPLAY, type CardDisplay } from '../../shared/types';
 
-export interface CardDisplayOption {
+interface CardDisplayOption {
   key: string;
   label: string;
   value: CardDisplay;

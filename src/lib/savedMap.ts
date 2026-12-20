@@ -24,9 +24,9 @@ import { renderBlocksToHtml } from './pageContent';
 import { pageHasNoText } from './pageText';
 
 /** The single localStorage key that holds the last map. */
-export const SAVED_MAP_KEY = 'webmapper.lastMap';
+const SAVED_MAP_KEY = 'webmapper.lastMap';
 /** Named scrapes live in a separate list in this browser. */
-export const SAVED_SCRAPES_KEY = 'webmapper.savedScrapes';
+const SAVED_SCRAPES_KEY = 'webmapper.savedScrapes';
 const SAVED_VERSION = 1;
 const MAX_RESTORED_CARDS = 1000;
 const MAX_RESTORED_LINKS = 64;
@@ -119,13 +119,13 @@ export interface RestoredMap {
   crawlScope: CrawlScope;
 }
 
-export interface MapSaveMeta {
+interface MapSaveMeta {
   exclusions?: ExclusionRule[];
   cardDisplay?: CardDisplay;
   crawlScope?: CrawlScope;
 }
 
-export interface MapSaveOptions {
+interface MapSaveOptions {
   /** Total characters of cleaned page HTML kept in this snapshot. */
   htmlBudget?: number;
 }
@@ -146,7 +146,7 @@ function countsFor(data: PageData | undefined): PageCounts | undefined {
   };
 }
 
-export function serializeMap(
+function serializeMap(
   pages: MappedPage[],
   pageTarget = DEFAULT_PAGE_TARGET,
   meta?: MapSaveMeta,
@@ -755,7 +755,7 @@ function restoreStoredMap(raw: unknown): RestoredMap | null {
   };
 }
 
-export function parseSavedMapPayload(raw: string): RestoredMap | null {
+function parseSavedMapPayload(raw: string): RestoredMap | null {
   try {
     return restoreStoredMap(JSON.parse(raw) as unknown);
   } catch {
@@ -946,7 +946,7 @@ function base64UrlToBytes(text: string): Uint8Array {
   return bytes;
 }
 
-export function encodeScrapeCode(payload: string): string {
+function encodeScrapeCode(payload: string): string {
   return `${SCRAPE_CODE_PREFIX}${bytesToBase64Url(new TextEncoder().encode(payload))}`;
 }
 

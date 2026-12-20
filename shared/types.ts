@@ -35,7 +35,7 @@ export const CARD_HEIGHT = 456;
 export const CARD_LARGE_HEIGHT = 600;
 export const CARD_INNER_WIDTH = 390;
 export const CHROME_HEIGHT = 36;
-export const COMPACT_BODY_HEIGHT = 180;
+const COMPACT_BODY_HEIGHT = 180;
 export const COMPACT_CARD_HEIGHT = CHROME_HEIGHT + COMPACT_BODY_HEIGHT;
 export const RENDER_VIEWPORT_WIDTH = 1280;
 export const MAX_VISIBLE_TAGS = 8;
@@ -51,8 +51,6 @@ export const RAIL_GAP = 34;
 export const RAIL_WIDTH = TAG_WIDTH + RAIL_GAP;
 export const RAIL_TOP = 50;
 export const RAIL_BOTTOM = 8;
-export const COLUMN_GAP = 112;
-export const COLUMN_WIDTH = CARD_WIDTH + RAIL_WIDTH * 2 + COLUMN_GAP;
 export const ROW_GAP = 64;
 
 export interface LinkRef {
@@ -161,7 +159,7 @@ export type ApiErrorCode =
   | 'worker'
   | 'parse';
 
-export interface PageSuccess {
+interface PageSuccess {
   ok: true;
   page: PageData;
 }
@@ -239,7 +237,7 @@ export interface PageSnapshot {
   packedAt: string;
 }
 
-export interface SnapshotSuccess {
+interface SnapshotSuccess {
   ok: true;
   snapshot: PageSnapshot;
   progress?: PackProgress[];

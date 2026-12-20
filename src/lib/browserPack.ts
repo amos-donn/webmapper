@@ -232,7 +232,7 @@ function decodeHeader(value: string | null): string {
   }
 }
 
-export interface PackSourceOk {
+interface PackSourceOk {
   ok: true;
   html: string;
   finalUrl: string;
@@ -240,12 +240,12 @@ export interface PackSourceOk {
   host: string;
 }
 
-export interface PackSourceFailure {
+interface PackSourceFailure {
   ok: false;
   response: SnapshotFailure;
 }
 
-export type PackSourceResult = PackSourceOk | PackSourceFailure;
+type PackSourceResult = PackSourceOk | PackSourceFailure;
 
 export async function fetchPackSource(
   url: string,

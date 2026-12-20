@@ -238,6 +238,31 @@ const TARGETS = [
     label: 'World Health Organization home page',
     url: 'https://www.who.int/',
   },
+  {
+    name: 'media-pbs',
+    label: 'PBS home page',
+    url: 'https://www.pbs.org/',
+  },
+  {
+    name: 'org-un',
+    label: 'United Nations home page',
+    url: 'https://www.un.org/en/',
+  },
+  {
+    name: 'org-redcross',
+    label: 'American Red Cross home page',
+    url: 'https://www.redcross.org/',
+  },
+  {
+    name: 'science-usgs',
+    label: 'USGS home page',
+    url: 'https://www.usgs.gov/',
+  },
+  {
+    name: 'uni-stanford',
+    label: 'Stanford University home page',
+    url: 'https://www.stanford.edu/',
+  },
 ];
 
 const GAME_TARGETS = [

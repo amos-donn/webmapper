@@ -5,7 +5,7 @@ const configuredBase = String(import.meta.env.VITE_WORKER_URL ?? '')
 // GitHub Pages has no server routes, so production builds call the standalone
 // Netlify Functions API. Local development keeps relative /api paths through
 // Vite's proxy unless VITE_WORKER_URL is set explicitly.
-export const WORKER_BASE =
+const WORKER_BASE =
   configuredBase ||
   (import.meta.env.DEV ? '' : 'https://webmapper-api-amos-donn.netlify.app');
 

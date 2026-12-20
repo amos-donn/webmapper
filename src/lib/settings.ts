@@ -20,9 +20,9 @@ export interface AppSettings {
   robotsAcceptedAt: string | null;
 }
 
-export const SETTINGS_KEY = 'webmapper.settings';
+const SETTINGS_KEY = 'webmapper.settings';
 
-export const DEFAULT_SETTINGS: AppSettings = {
+const DEFAULT_SETTINGS: AppSettings = {
   crossLinks: true,
   crossLinkMode: 'exact',
   fetchExternal: false,
