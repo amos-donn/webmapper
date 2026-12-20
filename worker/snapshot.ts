@@ -1545,10 +1545,12 @@ try{
 }catch(e){}
 try{setInterval(function(){try{parent.postMessage({source:'webmapper-snapshot-frame',type:'heartbeat'},'*');}catch(e){}},1000);}catch(e){}
 try{
-  var wmDocOpen=document.open.bind(document),wmDocWrite=document.write.bind(document),wmDocWriteln=document.writeln.bind(document);
-  document.open=function(){ if(document.readyState==='loading'){ try{return wmDocOpen.apply(document,arguments);}catch(e){} } reportBlocked(String(PAGE_URL||''),'GET','document-open'); return document; };
-  document.write=function(){ if(document.readyState==='loading'){ try{return wmDocWrite.apply(document,arguments);}catch(e){return;} } reportBlocked(String(PAGE_URL||''),'GET','document-write'); };
-  document.writeln=function(){ if(document.readyState==='loading'){ try{return wmDocWriteln.apply(document,arguments);}catch(e){return;} } reportBlocked(String(PAGE_URL||''),'GET','document-write'); };
+  // The snapshot HTML is itself parsed through document.write in the frame
+  // shell. A nested native document.write from a page script corrupts that
+  // parser ("Unexpected token ..."), so page writes are ignored safely.
+  document.open=function(){ return document; };
+  document.write=function(){ return; };
+  document.writeln=function(){ return; };
 }catch(e){}
 var wmSawDomReady=false;
 try{document.addEventListener('DOMContentLoaded',function(){wmSawDomReady=true;});}catch(e){}
