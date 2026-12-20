@@ -459,7 +459,376 @@ function escapeAttr(value: string): string {
 }
 
 function escapeScriptText(text: string): string {
-  return text.replace(SCRIPT_END_RE, '<\\/script');
+  return fixInlineScriptHtmlHazards(text).code.replace(SCRIPT_END_RE, '<\\/script');
+}
+
+function jsRegexStart(prev: string): boolean {
+  if (!prev) return true;
+  if (/^[({[;,:=!?&|^~+\-*%<>]$/.test(prev)) return true;
+  return /^(?:return|throw|case|delete|void|typeof|instanceof|in|of|new|else|do|yield|await)$/.test(prev);
+}
+
+function scriptHtmlHazardLength(text: string, index: number): number {
+  if (text.startsWith('<!--', index)) return 4;
+  if (text.slice(index, index + 7).toLowerCase() === '<script') {
+    const next = text[index + 7] ?? '';
+    if (!next || /[\s/>]/.test(next)) return 7;
+  }
+  return 0;
+}
+
+/**
+ * HTML closes a script early or enters escaped/double-escaped script data when
+ * inline text contains `</script>`, `<!--` or `<script`. External page scripts
+ * can contain these safely; once packed inline they break HTML parsing (LOC's
+ * Adobe script swallowed site.js). Inside JS strings/comments/regex, replace
+ * the `<` with the equivalent `\x3c`. If a hazard sits in code, mark it unsafe
+ * so the caller can keep the script as a data URL instead of inlining it.
+ */
+function fixInlineScriptHtmlHazards(text: string): { code: string; unsafe: boolean } {
+  if (!text.includes('<')) return { code: text, unsafe: false };
+  let out = '';
+  let unsafe = false;
+  let state: 'code' | 'sq' | 'dq' | 'tpl' | 'line' | 'block' | 'regex' | 'regexClass' = 'code';
+  let prev = '';
+  let i = 0;
+  const length = text.length;
+  while (i < length) {
+    const ch = text[i];
+    if (ch === '<') {
+      const hazard = scriptHtmlHazardLength(text, i);
+      if (hazard > 0) {
+        if (state === 'code') {
+          unsafe = true;
+          out += ch;
+          i += 1;
+          continue;
+        }
+        out += '\\x3c';
+        i += 1;
+        continue;
+      }
+    }
+    if (state === 'code') {
+      if (ch === "'" || ch === '"') {
+        state = ch === "'" ? 'sq' : 'dq';
+        out += ch;
+        prev = 'x';
+        i += 1;
+        continue;
+      }
+      if (ch === '`') {
+        state = 'tpl';
+        out += ch;
+        prev = 'x';
+        i += 1;
+        continue;
+      }
+      if (ch === '/') {
+        const next = text[i + 1] ?? '';
+        if (next === '/') {
+          state = 'line';
+          out += '//';
+          i += 2;
+          continue;
+        }
+        if (next === '*') {
+          state = 'block';
+          out += '/*';
+          i += 2;
+          continue;
+        }
+        if (jsRegexStart(prev)) {
+          state = 'regex';
+          out += '/';
+          i += 1;
+          continue;
+        }
+        out += '/';
+        prev = '/';
+        i += 1;
+        continue;
+      }
+      if (/[A-Za-z_$]/.test(ch)) {
+        let j = i + 1;
+        while (j < length && /[\w$]/.test(text[j])) j += 1;
+        const token = text.slice(i, j);
+        out += token;
+        prev = /^(?:return|throw|case|delete|void|typeof|instanceof|in|of|new|else|do|yield|await)$/.test(token) ? token : 'x';
+        i = j;
+        continue;
+      }
+      if (/[0-9]/.test(ch)) {
+        let j = i + 1;
+        while (j < length && /[\w.]/.test(text[j])) j += 1;
+        out += text.slice(i, j);
+        prev = 'x';
+        i = j;
+        continue;
+      }
+      if (!/\s/.test(ch)) {
+        if (ch === ')' || ch === ']') prev = 'x';
+        else prev = ch;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'sq' || state === 'dq') {
+      if (ch === '\\' && i + 1 < length) {
+        out += ch + text[i + 1];
+        i += 2;
+        continue;
+      }
+      if ((state === 'sq' && ch === "'") || (state === 'dq' && ch === '"')) {
+        state = 'code';
+        prev = 'x';
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'tpl') {
+      if (ch === '\\' && i + 1 < length) {
+        out += ch + text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        state = 'code';
+        prev = 'x';
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'line') {
+      if (ch === '\n' || ch === '\r') state = 'code';
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'block') {
+      if (ch === '*' && text[i + 1] === '/') {
+        out += '*/';
+        i += 2;
+        state = 'code';
+        continue;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'regex') {
+      if (ch === '\\' && i + 1 < length) {
+        out += ch + text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '[') {
+        state = 'regexClass';
+        out += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '/') {
+        state = 'code';
+        prev = 'x';
+        out += ch;
+        i += 1;
+        while (i < length && /[a-z]/i.test(text[i])) {
+          out += text[i];
+          i += 1;
+        }
+        continue;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'regexClass') {
+      if (ch === '\\' && i + 1 < length) {
+        out += ch + text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === ']') state = 'regex';
+      out += ch;
+      i += 1;
+      continue;
+    }
+  }
+  return { code: out, unsafe };
+}
+
+function replaceDocumentCurrentScriptRefs(text: string, replacement: string): string {
+  if (!text.includes('currentScript')) return text;
+  let out = '';
+  let state: 'code' | 'sq' | 'dq' | 'tpl' | 'line' | 'block' | 'regex' | 'regexClass' = 'code';
+  let prev = '';
+  let i = 0;
+  const length = text.length;
+  while (i < length) {
+    const ch = text[i];
+    if (state === 'code') {
+      if (ch === 'd' && /^document\s*(?:\?\.|\.)\s*currentScript\b/.test(text.slice(i, i + 64))) {
+        const match = /^document\s*(?:\?\.|\.)\s*currentScript\b/.exec(text.slice(i, i + 64));
+        if (match) {
+          out += replacement;
+          i += match[0].length;
+          prev = 'x';
+          continue;
+        }
+      }
+      if (ch === "'" || ch === '"') {
+        state = ch === "'" ? 'sq' : 'dq';
+        out += ch;
+        prev = 'x';
+        i += 1;
+        continue;
+      }
+      if (ch === '`') {
+        state = 'tpl';
+        out += ch;
+        prev = 'x';
+        i += 1;
+        continue;
+      }
+      if (ch === '/') {
+        const next = text[i + 1] ?? '';
+        if (next === '/') {
+          state = 'line';
+          out += '//';
+          i += 2;
+          continue;
+        }
+        if (next === '*') {
+          state = 'block';
+          out += '/*';
+          i += 2;
+          continue;
+        }
+        if (jsRegexStart(prev)) {
+          state = 'regex';
+          out += '/';
+          i += 1;
+          continue;
+        }
+        out += '/';
+        prev = '/';
+        i += 1;
+        continue;
+      }
+      if (/[A-Za-z_$]/.test(ch)) {
+        let j = i + 1;
+        while (j < length && /[\w$]/.test(text[j])) j += 1;
+        const token = text.slice(i, j);
+        out += token;
+        prev = /^(?:return|throw|case|delete|void|typeof|instanceof|in|of|new|else|do|yield|await)$/.test(token) ? token : 'x';
+        i = j;
+        continue;
+      }
+      if (/[0-9]/.test(ch)) {
+        let j = i + 1;
+        while (j < length && /[\w.]/.test(text[j])) j += 1;
+        out += text.slice(i, j);
+        prev = 'x';
+        i = j;
+        continue;
+      }
+      if (!/\s/.test(ch)) {
+        if (ch === ')' || ch === ']') prev = 'x';
+        else prev = ch;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'sq' || state === 'dq') {
+      if (ch === '\\' && i + 1 < length) {
+        out += ch + text[i + 1];
+        i += 2;
+        continue;
+      }
+      if ((state === 'sq' && ch === "'") || (state === 'dq' && ch === '"')) {
+        state = 'code';
+        prev = 'x';
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'tpl') {
+      if (ch === '\\' && i + 1 < length) {
+        out += ch + text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        state = 'code';
+        prev = 'x';
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'line') {
+      if (ch === '\n' || ch === '\r') state = 'code';
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'block') {
+      if (ch === '*' && text[i + 1] === '/') {
+        out += '*/';
+        i += 2;
+        state = 'code';
+        continue;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'regex') {
+      if (ch === '\\' && i + 1 < length) {
+        out += ch + text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '[') {
+        state = 'regexClass';
+        out += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '/') {
+        state = 'code';
+        prev = 'x';
+        out += ch;
+        i += 1;
+        while (i < length && /[a-z]/i.test(text[i])) {
+          out += text[i];
+          i += 1;
+        }
+        continue;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state === 'regexClass') {
+      if (ch === '\\' && i + 1 < length) {
+        out += ch + text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === ']') state = 'regex';
+      out += ch;
+      i += 1;
+      continue;
+    }
+  }
+  return out;
 }
 
 function escapeStyleText(text: string): string {
@@ -491,6 +860,25 @@ function encodeTextBase64(text: string): string {
 }
 
 function decodeBytes(bytes: Uint8Array, mime: string): string {
+  // Some servers send UTF-16LE JavaScript with only a BOM and no charset
+  // (NPS does this for app.early/late.min.js). Decode by BOM first so the
+  // inlined script does not parse as NUL-separated UTF-8.
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      try {
+        return new TextDecoder('utf-16le').decode(bytes);
+      } catch {
+        // Use the normal path below.
+      }
+    }
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+      try {
+        return new TextDecoder('utf-16be').decode(bytes);
+      } catch {
+        // Use the normal path below.
+      }
+    }
+  }
   const charset = mime.match(/charset=([^;]+)/i)?.[1]?.trim().replace(/["']/g, '');
   if (charset && !/^utf-?8$/i.test(charset)) {
     try {
@@ -1723,9 +2111,11 @@ function collectDynamicScriptChunkUrls(
     //   function o(e){return c.p+""+({1:"Home",2:"Root"}[e]||e)+".js"}
     // CSS chunks are loaded separately as `<id>.main.css`.
     const webpack4Re =
-      /([A-Za-z_$][\w$]*)\.p\s*\+\s*""\s*\+\s*\(\{([^{}]{1,12000})\}\s*\[\s*([A-Za-z_$][\w$]*)\s*\]\s*\|\|\s*\3\s*\)\s*\+\s*["']([^"']+)["']/g;
+      /\b([A-Za-z_$][\w$]{0,40})\.p\s*\+\s*""\s*\+\s*\(\{([^{}]{1,12000})\}\s*\[\s*([A-Za-z_$][\w$]{0,40})\s*\]\s*\|\|\s*\3\s*\)\s*\+\s*["']([^"']{1,200})["']/g;
     const webpack4 = new RegExp(webpack4Re.source, webpack4Re.flags);
-    while ((match = webpack4.exec(code)) !== null && urls.size < chunkLimit) {
+    // Cheap prefilter: the full pattern is very costly on large minified
+    // scripts that do not contain a webpack 4 chunk map (NPS app.late.js).
+    while (/\.p\s*\+\s*""\s*\+\s*\(\{/.test(code) && (match = webpack4.exec(code)) !== null && urls.size < chunkLimit) {
       const publicVar = match[1];
       const nameMap = match[2];
       const suffix = match[4];
@@ -1760,9 +2150,11 @@ function collectDynamicScriptChunkUrls(
     // Only collect chunks that the entry bundle references often, plus the
     // default en/en-US locale data; other lazy route chunks stay on demand.
     const functionMapRe =
-      /([A-Za-z_$][\w$]*)\.u\s*=\s*function\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s*\(\s*\{([^{}]{1,16000})\}\s*\[\s*\2\s*\]\s*\|\|\s*\2\s*\)\s*\+\s*(["'])([^"']+)\4/g;
+      /\b([A-Za-z_$][\w$]{0,40})\.u\s*=\s*function\(\s*([A-Za-z_$][\w$]{0,40})\s*\)\s*\{\s*return\s*\(\s*\{([^{}]{1,16000})\}\s*\[\s*\2\s*\]\s*\|\|\s*\2\s*\)\s*\+\s*(["'])([^"']{1,200})\4/g;
     const functionMap = new RegExp(functionMapRe.source, functionMapRe.flags);
-    while ((match = functionMap.exec(code)) !== null && urls.size < chunkLimit) {
+    const hasFunctionMap = functionMapRe.test(code);
+    functionMapRe.lastIndex = 0;
+    while (hasFunctionMap && (match = functionMap.exec(code)) !== null && urls.size < chunkLimit) {
       const publicVar = match[1];
       const mapRaw = match[3];
       const suffix = match[5];
@@ -1853,9 +2245,9 @@ function collectDynamicScriptChunkUrls(
       }
     }
     const genericChunkRe =
-      /\.u\s*=\s*([A-Za-z_$][\w$]*)\s*=>\s*\1\s*\+\s*(["'])([^"']*)\2\s*\+\s*\{([^{}]{1,3000})\}\s*\[\s*\1\s*\]\s*\+\s*(["'])([^"']*)\5/g;
+      /\.u\s*=\s*([A-Za-z_$][\w$]{0,40})\s*=>\s*\1\s*\+\s*(["'])([^"']*)\2\s*\+\s*\{([^{}]{1,3000})\}\s*\[\s*\1\s*\]\s*\+\s*(["'])([^"']*)\5/g;
     const genericCopy = new RegExp(genericChunkRe.source, genericChunkRe.flags);
-    while ((match = genericCopy.exec(code)) !== null && urls.size < chunkLimit) {
+    while (/\.u\s*=\s*[A-Za-z_$][\w$]{0,40}\s*=>/.test(code) && (match = genericCopy.exec(code)) !== null && urls.size < chunkLimit) {
       const leading = match[3];
       const tail = match[6];
       for (const entry of match[4].matchAll(/([A-Za-z0-9_-]+)\s*:\s*["']([^"']+)["']/g)) {
@@ -1867,7 +2259,7 @@ function collectDynamicScriptChunkUrls(
       }
     }
     const copy = new RegExp(webpackRe.source, webpackRe.flags);
-    while ((match = copy.exec(code)) !== null && urls.size < chunkLimit) {
+    while (code.includes('static/chunks/') && (match = copy.exec(code)) !== null && urls.size < chunkLimit) {
       const prefix = match[1];
       const nameMap = new Map<string, string>();
       for (const entry of match[2].matchAll(/["']?([A-Za-z0-9_$-]+)["']?\s*:\s*["']([^"']+)["']/g)) {
@@ -5215,7 +5607,7 @@ async function packHtml(
             // Keep the raw URL if parsing fails.
           }
           const fakeCurrent = `window.__wmCurrentScriptEl(${JSON.stringify(scriptUrl)},${JSON.stringify(scriptAttr)})`;
-          inlineCode = inlineCode.replace(/document\s*(?:\?\.|\.)\s*currentScript\b/g, fakeCurrent);
+          inlineCode = replaceDocumentCurrentScriptRefs(inlineCode, fakeCurrent);
         }
         inlineCode = guardCrossOriginFrameAccess(inlineCode);
         const wasDeferred = script.hasAttribute('defer') || script.hasAttribute('async');
@@ -5248,7 +5640,15 @@ async function packHtml(
         script.removeAttribute('defer');
         script.removeAttribute('charset');
         script.removeAttribute('fetchpriority');
-        setElementContent(script, escapeScriptText(inlineCode));
+        const hazardCheck = fixInlineScriptHtmlHazards(inlineCode);
+        if (hazardCheck.unsafe) {
+          // A raw `<!--` or `<script` in code would change HTML tokenizer state.
+          // Load the exact source through a data URL instead of inlining it.
+          setElementContent(script, '');
+          script.setAttribute('src', `data:text/javascript;charset=utf-8;base64,${toBase64(new TextEncoder().encode(inlineCode))}`);
+        } else {
+          setElementContent(script, escapeScriptText(hazardCheck.code));
+        }
         if (wasDeferred && !script.hasAttribute('id')) {
           script.remove();
           deferredScripts.push(script);

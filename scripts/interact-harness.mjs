@@ -338,6 +338,31 @@ const TARGETS = [
     label: 'Natural History Museum home page',
     url: 'https://www.nhm.ac.uk/',
   },
+  {
+    name: 'edu-virginia',
+    label: 'University of Virginia home page',
+    url: 'https://www.virginia.edu/',
+  },
+  {
+    name: 'gov-sba',
+    label: 'U.S. Small Business Administration home page',
+    url: 'https://www.sba.gov/',
+  },
+  {
+    name: 'gov-usda',
+    label: 'U.S. Department of Agriculture home page',
+    url: 'https://www.usda.gov/',
+  },
+  {
+    name: 'edu-purdue',
+    label: 'Purdue University home page',
+    url: 'https://www.purdue.edu/',
+  },
+  {
+    name: 'edu-wisc',
+    label: 'University of Wisconsin-Madison home page',
+    url: 'https://www.wisc.edu/',
+  },
 
 ];
 
