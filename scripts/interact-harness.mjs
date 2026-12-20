@@ -104,8 +104,9 @@ const GAME_TARGETS = [
       keys: ['ArrowUp', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowUp'],
       clicks: 2,
       titleRe: /Browser Racer/i,
-      startDelayMs: 5000,
+      startDelayMs: 12000,
       waitForStartMs: 18000,
+      startTextRe: /enter race|practice/i,
     },
   },
   {
@@ -729,7 +730,7 @@ async function runGameCheck(page, target, outDir, jsErrors) {
   const startClicked = [];
 
   // Wait for the game frame to finish loading, then click a visible Play / Start / Race control.
-  const startRe = /^(play|play now|start|start game|play game|start racing|enter race|practice|race|run|go|click to play|tap to play)$/i;
+  const startRe = game.startTextRe || /^(play|play now|start|start game|play game|start racing|enter race|practice|race|run|go|click to play|tap to play)$/i;
   const findStartControl = async () => {
     for (const frame of page.frames()) {
       if (frame === page.mainFrame()) continue;

@@ -903,7 +903,7 @@ export function InteractView({
     lastBeatRef.current = Date.now();
     const beatTimer = window.setInterval(() => {
       const gap = Date.now() - lastBeatRef.current;
-      if (gap < (frameReadyRef.current ? 20_000 : 30_000)) return;
+      if (gap < (frameReadyRef.current ? 55_000 : 30_000)) return;
       window.clearInterval(beatTimer);
       const errorUrl = snapshot.url || currentEntryRef.current?.url || '';
       setLinks([]);

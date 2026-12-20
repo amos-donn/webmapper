@@ -89,7 +89,7 @@ const ADVANCED_KIND_LIMITS: Record<ResourceKind, KindLimit> = {
   image: { perFile: 9_000_000, total: 22_000_000, maxFetches: 150 },
   font: { perFile: 3_000_000, total: 5_000_000, maxFetches: 28 },
   icon: { perFile: 600_000, total: 800_000, maxFetches: 10 },
-  media: { perFile: 14_000_000, total: 16_000_000, maxFetches: 60 },
+  media: { perFile: 14_000_000, total: 22_000_000, maxFetches: 60 },
 };
 
 const TRACKER_RE =
@@ -102,7 +102,7 @@ const TEXT_MIME_RE =
   /^(text\/|application\/(?:json|javascript|ecmascript|xml|xhtml\+xml|ld\+json|rss\+xml|atom\+xml|graphql-response\+json|x-javascript)|image\/svg\+xml)/i;
 
 const FONT_EXT_RE = /\.(?:woff2?|ttf|otf|eot)(?:[?#]|$)/i;
-const MEDIA_EXT_RE = /\.(?:mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov)(?:[?#]|$)/i;
+const MEDIA_EXT_RE = /\.(?:mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|glb|gltf|ktx2|hdr)(?:[?#]|$)/i;
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|apng)(?:[?#]|$)/i;
 
 const CSS_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\)/gi;
@@ -948,7 +948,7 @@ function collectRuntimeAssetRefs(
     return;
   }
   if (/<html|<body|<div/i.test(text) && text.length > 100_000) return;
-  const re = /(?:https?:\/\/[^\s"'<>]+|(?:\.{0,2}\/|\/)?[A-Za-z0-9_\-./]+\.(?:png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|mp3|mp4|webm|ogg|oga|wav|m4a|json|html?|wasm))/gi;
+  const re = /(?:https?:\/\/[^\s"'<>]+|(?:\.{0,2}\/|\/)?[A-Za-z0-9_\-./]+\.(?:png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|mp3|mp4|webm|ogg|oga|wav|m4a|glb|gltf|ktx2|hdr|json|html?|wasm))/gi;
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null && refs.size < cap) {
     addCandidate(match[0]);
@@ -969,8 +969,8 @@ function collectScriptAssetRefs(
   const scanCode =
     code.length <= 1_200_000 ? code : `${code.slice(0, 600_000)}\n${code.slice(-600_000)}`;
   const ext = ctx.advanced
-    ? 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|json|html?|wasm|txt|xml|csv|geojson|css'
-    : 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|css';
+    ? 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|glb|gltf|ktx2|hdr|json|html?|wasm|txt|xml|csv|geojson|css'
+    : 'png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|oga|wav|flac|mov|glb|gltf|ktx2|hdr|css';
   const re = new RegExp(
     "[\"'`]([^\"'\\s<>]{1,360}?\\.(?:" + ext + ")(?:[?#][^\"'`\\s<>]*)?)[\"'`]",
     "gi",
