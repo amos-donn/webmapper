@@ -73,7 +73,7 @@ interface KindLimit {
 }
 
 const KIND_LIMITS: Record<ResourceKind, KindLimit> = {
-  css: { perFile: 1_200_000, total: 3_000_000, maxFetches: 24 },
+  css: { perFile: 5_000_000, total: 8_000_000, maxFetches: 24 },
   js: { perFile: 8_000_000, total: 12_000_000, maxFetches: 110 },
   data: { perFile: 3_000_000, total: 4_000_000, maxFetches: 32 },
   image: { perFile: 6_000_000, total: 18_000_000, maxFetches: 90 },
@@ -83,7 +83,7 @@ const KIND_LIMITS: Record<ResourceKind, KindLimit> = {
 };
 
 const ADVANCED_KIND_LIMITS: Record<ResourceKind, KindLimit> = {
-  css: { perFile: 2_000_000, total: 4_000_000, maxFetches: 36 },
+  css: { perFile: 6_000_000, total: 12_000_000, maxFetches: 36 },
   js: { perFile: 10_000_000, total: 18_000_000, maxFetches: 180 },
   data: { perFile: 12_000_000, total: 10_000_000, maxFetches: 96 },
   image: { perFile: 9_000_000, total: 22_000_000, maxFetches: 150 },
@@ -1952,14 +1952,20 @@ window.fetch=function(input,init){
   var body=init&&Object.prototype.hasOwnProperty.call(init,'body')?init.body:undefined;
   if(WM_ADVANCED&&(m==='GET'||m==='HEAD'||m==='POST')){
     var u=absoluteUrl(raw)||raw;
-    return requestLive(raw,m,headers,body).then(function(live){
-      if(live){
-        var resp=entryToResponse(liveToEntry(live));
-        try{Object.defineProperty(resp,'url',{value:live.url||u});}catch(e){}
-        return resp;
-      }
-      reportBlocked(u,m,'fetch');
-      return new Response('',{status:504,statusText:'Offline snapshot',headers:{'Content-Type':'text/plain'}});
+    var bodyPromise=Promise.resolve(body);
+    if(body===undefined&&m==='POST'&&input&&typeof input==='object'&&typeof input.url==='string'&&typeof input.clone==='function'&&input.body!=null){
+      try{ bodyPromise=input.clone().arrayBuffer().catch(function(){return undefined;}); }catch(e){}
+    }
+    return bodyPromise.then(function(resolvedBody){
+      return requestLive(raw,m,headers,resolvedBody).then(function(live){
+        if(live){
+          var resp=entryToResponse(liveToEntry(live));
+          try{Object.defineProperty(resp,'url',{value:live.url||u});}catch(e){}
+          return resp;
+        }
+        reportBlocked(u,m,'fetch');
+        return new Response('',{status:504,statusText:'Offline snapshot',headers:{'Content-Type':'text/plain'}});
+      });
     });
   }
   reportBlocked(absoluteUrl(raw)||raw,m,'fetch');
@@ -3735,6 +3741,18 @@ async function packHtml(
 
     if (frameTag !== 'iframe') {
       failFrame('legacy');
+      continue;
+    }
+    const inlineFrameStyle = (el.getAttribute('style') ?? '').toLowerCase();
+    const hiddenFrame =
+      el.hasAttribute('hidden') ||
+      /(?:^|;)\s*display\s*:\s*none\b/.test(inlineFrameStyle) ||
+      /(?:^|;)\s*visibility\s*:\s*hidden\b/.test(inlineFrameStyle);
+    if (hiddenFrame) {
+      el.removeAttribute('src');
+      el.removeAttribute('srcdoc');
+      el.removeAttribute('data-src');
+      el.setAttribute('data-wm-frame-empty', 'true');
       continue;
     }
     if (!rawSrcDoc.trim() && (!rawSrc || /^about:blank/i.test(rawSrc))) {

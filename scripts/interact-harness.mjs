@@ -63,6 +63,7 @@ function parseArgs() {
     out: '',
     settleMs: 12000,
     packTimeoutMs: 120000,
+    youtubeUrl: '',
     headed: false,
   };
   for (let i = 0; i < args.length; i += 1) {
@@ -74,9 +75,10 @@ function parseArgs() {
     else if (arg === '--settle-ms') options.settleMs = Number(args[++i]) || 0;
     else if (arg === '--timeout-ms') options.packTimeoutMs = Number(args[++i]) || 120000;
     else if (arg === '--only') options.only = args[++i].split(',').map((s) => s.trim());
+    else if (arg === '--youtube-url') options.youtubeUrl = args[++i];
     else if (arg === '--headed') options.headed = true;
     else if (arg === '--help' || arg === '-h') {
-      console.log('Usage: node scripts/interact-harness.mjs [--label name] [--base url] [--api url] [--only target1,target2] [--settle-ms ms] [--timeout-ms ms] [--out dir]');
+      console.log('Usage: node scripts/interact-harness.mjs [--label name] [--base url] [--api url] [--only target1,target2] [--youtube-url url] [--settle-ms ms] [--timeout-ms ms] [--out dir]');
       process.exit(0);
     }
   }
@@ -791,9 +793,12 @@ async function main() {
   const options = parseArgs();
   const outDir = options.out;
   await mkdir(outDir, { recursive: true });
-  const targets = options.only
-    ? TARGETS.filter((t) => options.only.includes(t.name) || options.only.includes(targetSlug(t.name)))
+  const baseTargets = options.youtubeUrl
+    ? TARGETS.map((t) => (t.name === 'youtube' ? { ...t, url: options.youtubeUrl } : t))
     : TARGETS;
+  const targets = options.only
+    ? baseTargets.filter((t) => options.only.includes(t.name) || options.only.includes(targetSlug(t.name)))
+    : baseTargets;
   if (targets.length === 0) {
     console.error('No matching targets. Names: ' + TARGETS.map((t) => t.name).join(', '));
     process.exit(1);
