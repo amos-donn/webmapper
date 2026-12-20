@@ -263,6 +263,31 @@ const TARGETS = [
     label: 'Stanford University home page',
     url: 'https://www.stanford.edu/',
   },
+  {
+    name: 'gov-state',
+    label: 'U.S. Department of State home page',
+    url: 'https://www.state.gov/',
+  },
+  {
+    name: 'gov-energy',
+    label: 'U.S. Department of Energy home page',
+    url: 'https://www.energy.gov/',
+  },
+  {
+    name: 'gov-whitehouse',
+    label: 'The White House home page',
+    url: 'https://www.whitehouse.gov/',
+  },
+  {
+    name: 'edu-berkeley',
+    label: 'UC Berkeley home page',
+    url: 'https://www.berkeley.edu/',
+  },
+  {
+    name: 'edu-mit-ocw',
+    label: 'MIT OpenCourseWare home page',
+    url: 'https://ocw.mit.edu/',
+  },
 ];
 
 const GAME_TARGETS = [

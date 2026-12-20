@@ -52,27 +52,32 @@ function endPress(el: HTMLElement | null) {
   );
 }
 
-document.addEventListener('pointerdown', (event) => startPress(pressable(event.target)), { passive: true });
-document.addEventListener('pointerup', (event) => endPress(pressable(event.target)), { passive: true });
-document.addEventListener('pointercancel', (event) => endPress(pressable(event.target)), { passive: true });
-// Capture phase: some views stop keydown propagation, but keyboard presses still need feedback.
-document.addEventListener(
-  'keydown',
-  (event) => {
-    if (event.repeat || (event.key !== ' ' && event.key !== 'Enter')) return;
-    startPress(pressable(event.target));
-  },
-  true,
-);
-document.addEventListener(
-  'keyup',
-  (event) => {
-    if (event.key !== ' ' && event.key !== 'Enter') return;
-    endPress(pressable(event.target));
-  },
-  true,
-);
-document.addEventListener('focusout', (event) => endPress(pressable(event.target)), true);
+let pressFeedbackInstalled = false;
+function installPressFeedback() {
+  if (pressFeedbackInstalled) return;
+  pressFeedbackInstalled = true;
+  document.addEventListener('pointerdown', (event) => startPress(pressable(event.target)), { passive: true });
+  document.addEventListener('pointerup', (event) => endPress(pressable(event.target)), { passive: true });
+  document.addEventListener('pointercancel', (event) => endPress(pressable(event.target)), { passive: true });
+  // Capture phase: some views stop keydown propagation, but keyboard presses still need feedback.
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.repeat || (event.key !== ' ' && event.key !== 'Enter')) return;
+      startPress(pressable(event.target));
+    },
+    true,
+  );
+  document.addEventListener(
+    'keyup',
+    (event) => {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      endPress(pressable(event.target));
+    },
+    true,
+  );
+  document.addEventListener('focusout', (event) => endPress(pressable(event.target)), true);
+}
 
 // The main stylesheet loads without blocking first paint. Keep the inline
 // boot shell visible until the stylesheet is applied, then mount the app.
@@ -100,4 +105,9 @@ void waitForStyles().then(() => {
       <App />
     </StrictMode>,
   );
+  // Button press feedback is not needed to draw the first screen; attach it
+  // after the first painted frame so startup work stays minimal.
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(installPressFeedback);
+  });
 });

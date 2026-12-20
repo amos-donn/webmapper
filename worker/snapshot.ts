@@ -1,4 +1,5 @@
-import { HTMLElement, parse } from 'node-html-parser';
+type HTMLElement = any;
+type NodeHtmlParserModule = typeof import('node-html-parser');
 import type {
   PageData,
   PageResponse,
@@ -38,6 +39,179 @@ export function setMapPageLoader(loader: MapPageLoader | null): void {
 /** Browser packer registers its Worker-proxy fetch here. */
 export function setPackFetch(fn: typeof fetch | null): void {
   packFetchImpl = fn;
+}
+
+let nodeHtmlParser: NodeHtmlParserModule | null = null;
+
+const HTML_PARSE_OPTIONS = {
+  comment: true,
+  blockTextElements: { script: true, noscript: true, style: true, pre: true, textarea: true },
+};
+
+interface PreparedHtmlSource {
+  native: boolean;
+  source: string;
+  restore: (html: string) => string;
+}
+
+// Browsers can parse HTML with the native DOMParser, which is much faster than
+// node-html-parser. The API and Worker have no DOMParser, so they load the
+// node-html-parser fallback only when they need it. Pages with <template>
+// content or malformed <noscript> blocks keep the old parser path because the
+// two parsers expose those subtrees differently.
+async function ensureHtmlParser(native: boolean): Promise<void> {
+  if (native || nodeHtmlParser) return;
+  nodeHtmlParser = await import('node-html-parser');
+}
+
+const HTML_VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+  'basefont', 'bgsound', 'frame', 'keygen',
+]);
+const HTML_RAW_TEXT_TAGS = new Set(['script', 'style', 'noscript', 'textarea', 'title', 'xmp', 'plaintext']);
+const HTML_OPTIONAL_CLOSE_TAGS = new Set([
+  'p', 'li', 'dt', 'dd', 'option', 'optgroup', 'tr', 'td', 'th', 'thead', 'tbody', 'tfoot', 'colgroup', 'rt', 'rp',
+]);
+
+// node-html-parser keeps malformed markup in a different tree than the HTML5
+// DOMParser (for example, a form closed after nested divs). Keep those pages
+// on the old parser so the packed page renders exactly as before.
+function hasMalformedTagNesting(html: string): boolean {
+  let index = 0;
+  const length = html.length;
+  const stack: string[] = [];
+  while (index < length) {
+    const tagStart = html.indexOf('<', index);
+    if (tagStart < 0) break;
+    index = tagStart;
+    if (html.startsWith('<!--', index)) {
+      const end = html.indexOf('-->', index + 4);
+      index = end < 0 ? length : end + 3;
+      continue;
+    }
+    if (html.startsWith('<!', index) || html.startsWith('<?', index)) {
+      const end = html.indexOf('>', index);
+      index = end < 0 ? length : end + 1;
+      continue;
+    }
+    const isClose = html.startsWith('</', index);
+    let nameStart = index + (isClose ? 2 : 1);
+    if (nameStart >= length || !/[A-Za-z]/.test(html[nameStart])) {
+      index += 1;
+      continue;
+    }
+    let nameEnd = nameStart;
+    while (nameEnd < length && /[A-Za-z0-9:_-]/.test(html[nameEnd])) nameEnd += 1;
+    const tag = html.slice(nameStart, nameEnd).toLowerCase();
+    let cursor = nameEnd;
+    let quote = '';
+    while (cursor < length) {
+      const ch = html[cursor];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        break;
+      }
+      cursor += 1;
+    }
+    if (cursor >= length) break;
+    const selfClosing = !isClose && html[cursor - 1] === '/';
+    index = cursor + 1;
+    if (isClose) {
+      if (stack.length === 0) return true;
+      if (stack[stack.length - 1] === tag) {
+        stack.pop();
+        continue;
+      }
+      let found = stack.lastIndexOf(tag);
+      if (found < 0) return true;
+      for (let above = stack.length - 1; above > found; above -= 1) {
+        if (!HTML_OPTIONAL_CLOSE_TAGS.has(stack[above])) return true;
+      }
+      stack.length = found;
+      continue;
+    }
+    if (!isClose && HTML_RAW_TEXT_TAGS.has(tag) && !selfClosing) {
+      const closeMatch = new RegExp(`</${tag}\\s*>`, 'i');
+      const rest = html.slice(index);
+      const close = closeMatch.exec(rest);
+      index = close ? index + close.index + close[0].length : length;
+      continue;
+    }
+    if (!HTML_VOID_TAGS.has(tag) && !selfClosing) stack.push(tag);
+  }
+  return false;
+}
+
+function prepareHtmlSource(rawHtml: string): PreparedHtmlSource {
+  if (typeof DOMParser === 'undefined') return { native: false, source: rawHtml, restore: (html) => html };
+  if (/<template\b/i.test(rawHtml)) return { native: false, source: rawHtml, restore: (html) => html };
+  if (hasMalformedTagNesting(rawHtml)) return { native: false, source: rawHtml, restore: (html) => html };
+  const opens = (rawHtml.match(/<noscript\b/gi) ?? []).length;
+  const closes = (rawHtml.match(/<\/noscript\s*>/gi) ?? []).length;
+  if (opens !== closes) return { native: false, source: rawHtml, restore: (html) => html };
+  if (opens === 0) return { native: true, source: rawHtml, restore: (html) => html };
+  const blocks: string[] = [];
+  let tokenPrefix = '__wm_noscript_raw_';
+  while (rawHtml.includes(tokenPrefix)) tokenPrefix += '_';
+  const source = rawHtml.replace(/(<noscript\b[^>]*>)([\s\S]*?)(<\/noscript\s*>)/gi, (match, open, inner, close) => {
+    if (!inner) return match;
+    const token = `${tokenPrefix}${blocks.length}__`;
+    blocks.push(inner);
+    return `${open}${token}${close}`;
+  });
+  if (blocks.length === 0) return { native: true, source: rawHtml, restore: (html) => html };
+  return {
+    native: true,
+    source,
+    restore: (html) => {
+      let out = html;
+      for (let index = 0; index < blocks.length; index += 1) {
+        out = out.replace(`${tokenPrefix}${index}__`, () => blocks[index]);
+      }
+      return out;
+    },
+  };
+}
+
+function parseDocument(rawHtml: string, native: boolean): any {
+  if (native && typeof DOMParser !== 'undefined') {
+    return new DOMParser().parseFromString(rawHtml, 'text/html');
+  }
+  if (!nodeHtmlParser) throw new Error('HTML parser is not ready');
+  return nodeHtmlParser.parse(rawHtml, HTML_PARSE_OPTIONS);
+}
+
+function parseFragment(fragment: string, native: boolean, options?: Record<string, unknown>): any {
+  if (native && typeof DOMParser !== 'undefined') {
+    return new DOMParser().parseFromString(fragment, 'text/html');
+  }
+  if (!nodeHtmlParser) throw new Error('HTML parser is not ready');
+  return nodeHtmlParser.parse(fragment, options ?? HTML_PARSE_OPTIONS);
+}
+
+function attributeEntries(el: HTMLElement): Array<[string, string]> {
+  const attributes = el.attributes;
+  if (!attributes) return [];
+  if (typeof attributes.length === 'number' && typeof attributes.item === 'function') {
+    return Array.from(attributes as ArrayLike<Attr>).map((attr) => [attr.name, attr.value]);
+  }
+  return Object.entries(attributes as Record<string, string>).map(([name, value]) => [name, String(value)]);
+}
+
+function setElementContent(el: HTMLElement, content: string): void {
+  if (typeof el.set_content === 'function') el.set_content(content);
+  else el.textContent = content;
+}
+
+function serializeDocument(doc: any, sourceHtml: string, prepared: PreparedHtmlSource): string {
+  if (prepared.native) {
+    const doctype = sourceHtml.match(/<!doctype[^>]*>/i);
+    return prepared.restore(`${doctype ? doctype[0] : ''}${doc.documentElement?.outerHTML ?? ''}`);
+  }
+  return doc.toString();
 }
 
 const MAX_SNAPSHOT_CHARS = 42_000_000;
@@ -1745,12 +1919,10 @@ function parseSrcset(value: string): Array<{ url: string; descriptor: string }> 
   return out;
 }
 
-function ensureHeadAndBody(doc: HTMLElement): { head: HTMLElement; body: HTMLElement } {
+function ensureHeadAndBody(doc: HTMLElement, native: boolean): { head: HTMLElement; body: HTMLElement } {
   let html = doc.querySelector('html');
   if (!html) {
-    const parsed = parse('<html><head></head><body></body></html>', {
-      blockTextElements: { script: true, noscript: true, style: true, pre: true, textarea: true },
-    });
+    const parsed = parseFragment('<!DOCTYPE html><html><head></head><body></body></html>', native);
     const newHtml = parsed.querySelector('html');
     if (newHtml) {
       const targetHead = newHtml.querySelector('head');
@@ -1783,7 +1955,7 @@ function ensureHeadAndBody(doc: HTMLElement): { head: HTMLElement; body: HTMLEle
     head = html.querySelector('head');
   }
   if (html && !body) {
-    const bodyEl = parse('<body></body>').querySelector('body');
+    const bodyEl = parseFragment('<body></body>', native).querySelector('body');
     if (bodyEl) {
       html.appendChild(bodyEl);
       body = html.querySelector('body');
@@ -4476,10 +4648,11 @@ function frameFailureReason(reason: string): string {
   }
 }
 
-function replacementFrameErrorCard(el: HTMLElement, reason: string): HTMLElement | null {
+function replacementFrameErrorCard(el: HTMLElement, reason: string, native: boolean): HTMLElement | null {
   const label = escapeAttr(frameFailureReason(reason));
-  const parsed = parse(
+  const parsed = parseFragment(
     `<div data-wm-frame-error="true" role="note" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:100%;min-height:120px;overflow:auto;box-sizing:border-box;padding:16px;text-align:center;background:#f7f8fa;color:#3c4048;font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;border:1px solid #dfe3e8;border-radius:6px;"><strong style="font-weight:600;font-size:13px;color:#252b33;">Embedded frame not packed</strong><span>${label}</span></div>`,
+    native,
   );
   const card = parsed.querySelector('div');
   if (!card) return null;
@@ -4519,11 +4692,10 @@ async function packHtml(
   };
   const frameDocs: Record<string, string> = {};
   let frameSeq = 0;
-  const doc = parse(rawHtml, {
-    comment: true,
-    blockTextElements: { script: true, noscript: true, style: true, pre: true, textarea: true },
-  });
-  ensureHeadAndBody(doc);
+  const preparedHtml = prepareHtmlSource(rawHtml);
+  await ensureHtmlParser(preparedHtml.native);
+  const doc = parseDocument(preparedHtml.source, preparedHtml.native);
+  ensureHeadAndBody(doc, preparedHtml.native);
   const titleText = cleanText(
     doc.querySelector('title')?.textContent ??
       doc.querySelector('h1')?.textContent ??
@@ -4584,7 +4756,7 @@ async function packHtml(
         return;
       }
       failedFrames += 1;
-      const card = replacementFrameErrorCard(el, reason);
+      const card = replacementFrameErrorCard(el, reason, preparedHtml.native);
       if (card) el.replaceWith(card);
       else el.remove();
     };
@@ -4746,7 +4918,7 @@ async function packHtml(
   const preloadTasks: PreloadTask[] = [];
   for (const link of [...doc.querySelectorAll('link')]) {
     const rel = (link.getAttribute('rel') ?? '').toLowerCase();
-    const rels = rel.split(/\s+/).filter(Boolean);
+    const rels: string[] = (rel as string).split(/\s+/).filter(Boolean);
     const href = link.getAttribute('href') ?? '';
     // Next.js image preload links carry an imageSrcSet list. The browser
     // preload scanner fetches every candidate before the runtime can rewrite
@@ -4769,7 +4941,7 @@ async function packHtml(
         ctx.stats.skipped += 1;
         continue;
       }
-      const placeholder = parse('<style></style>', { blockTextElements: { style: true } }).querySelector('style');
+      const placeholder = parseFragment('<style></style>', preparedHtml.native, { blockTextElements: { style: true } }).querySelector('style');
       if (!placeholder) {
         link.remove();
         continue;
@@ -4844,7 +5016,7 @@ async function packHtml(
       const rawCss = task.el.textContent ?? '';
       task.css = await collectCss(ctx, rawCss, task.cssBase, 0, new Set<string>());
     }
-    task.el.set_content(escapeStyleText(finalizeCss(task.css, ctx.assetDataUrls)));
+    setElementContent(task.el, escapeStyleText(finalizeCss(task.css, ctx.assetDataUrls)));
     if (!href) ctx.stats.styleBlocks += 1;
   });
 
@@ -4995,7 +5167,7 @@ async function packHtml(
         script.removeAttribute('crossorigin');
         script.removeAttribute('async');
         script.removeAttribute('defer');
-        script.set_content(`import ${JSON.stringify(topUrl)};`);
+        setElementContent(script, `import ${JSON.stringify(topUrl)};`);
       } else {
         const res = await fetchResource(ctx, url, 'js');
         if (!res.ok || !res.text) {
@@ -5051,12 +5223,12 @@ async function packHtml(
         // with the original address and data attributes once the active
         // script is inlined without src.
         const dataAttrs: Array<[string, string]> = [];
-        for (const [attrName, attrValue] of Object.entries(script.attributes)) {
+        for (const [attrName, attrValue] of attributeEntries(script)) {
           const lower = attrName.toLowerCase();
           if (lower.startsWith('data-') && lower !== 'data-wm-orig-src') dataAttrs.push([attrName, attrValue]);
         }
         if (dataAttrs.length > 0 && script.parentNode) {
-          const marker = parse('<script></script>', { blockTextElements: { script: true } }).querySelector('script');
+          const marker = parseFragment('<script></script>', preparedHtml.native, { blockTextElements: { script: true } }).querySelector('script');
           if (marker) {
             for (const [attrName, attrValue] of dataAttrs) marker.setAttribute(attrName, attrValue);
             marker.setAttribute('src', url);
@@ -5075,7 +5247,7 @@ async function packHtml(
         script.removeAttribute('defer');
         script.removeAttribute('charset');
         script.removeAttribute('fetchpriority');
-        script.set_content(escapeScriptText(inlineCode));
+        setElementContent(script, escapeScriptText(inlineCode));
         if (wasDeferred && !script.hasAttribute('id')) {
           script.remove();
           deferredScripts.push(script);
@@ -5099,7 +5271,7 @@ async function packHtml(
       }
       const transformed = rewriteModuleSpecifiers(code, baseUrl.href, ctx.importMap);
       ensureModuleSourcesTransformed(ctx);
-      script.set_content(escapeScriptText(transformed));
+      setElementContent(script, escapeScriptText(transformed));
       ctx.stats.inlineScripts += 1;
       ctx.stats.moduleScripts += 1;
       scriptSources.push({ code, base: baseUrl.href });
@@ -5114,7 +5286,7 @@ async function packHtml(
       scanRuntimeCandidates(code, baseUrl.href, ctx, runtimeCandidates);
       scriptSources.push({ code, base: baseUrl.href });
       const guardedInline = guardCrossOriginFrameAccess(code);
-      if (guardedInline !== code) script.set_content(escapeScriptText(guardedInline));
+      if (guardedInline !== code) setElementContent(script, escapeScriptText(guardedInline));
     }
   }
 
@@ -5463,7 +5635,7 @@ async function packHtml(
 
   // Final CSS pass: rewrite resolved asset URLs to data URLs.
   for (const task of styleTasks) {
-    task.el.set_content(escapeStyleText(finalizeCss(task.css ?? '', ctx.assetDataUrls)));
+    setElementContent(task.el, escapeStyleText(finalizeCss(task.css ?? '', ctx.assetDataUrls)));
   }
   for (const el of [...doc.querySelectorAll('[data-wm-style]')]) {
     const css = el.getAttribute('data-wm-style') ?? '';
@@ -5652,7 +5824,7 @@ async function packHtml(
   }
 
   for (const el of [...doc.querySelectorAll('image,use')]) {
-    const attrName = el.getAttribute('xlink:href') !== undefined ? 'xlink:href' : 'href';
+    const attrName = el.hasAttribute('xlink:href') ? 'xlink:href' : 'href';
     const href = el.getAttribute(attrName) ?? '';
     if (!href || href.startsWith('#')) continue;
     const mapped = applyUrl(href, 'image');
@@ -5677,7 +5849,7 @@ async function packHtml(
   }
 
   // Deferred classic scripts now run at the end of the body, after the DOM.
-  const { body } = ensureHeadAndBody(doc);
+  const { body } = ensureHeadAndBody(doc, preparedHtml.native);
   for (const script of deferredScripts) body.appendChild(script);
 
   // Vite's preload helper inserts modulepreload links for relative JS chunk
@@ -5695,7 +5867,7 @@ async function packHtml(
   for (const [url, dataUrl] of ctx.assetDataUrls) packedAssetUrls[url] = dataUrl;
 
   // Guard against <form action> or <base> leftovers and inject our head bits.
-  let html = doc.toString();
+  let html = serializeDocument(doc, rawHtml, preparedHtml);
   const importMap = buildImportMap(ctx);
   const scriptChunkUrls: Record<string, string> = {};
   for (const [url, dataUrl] of ctx.scriptChunks) scriptChunkUrls[url] = dataUrl;

@@ -185,6 +185,32 @@ const ASSET_DB_NAME = 'webmapper-assets';
 const ASSET_DB_STORE = 'assets';
 const ASSET_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
+// Keep a small session cache of fetched asset data URLs so repeated requests
+// for the same icon, font or image reuse the earlier response instead of
+// opening IndexedDB or calling the API again.
+const assetMemoryCache = new Map<string, string>();
+let assetMemoryChars = 0;
+const ASSET_MEMORY_MAX_CHARS = 8_000_000;
+function readAssetMemory(url: string): string | undefined {
+  const found = assetMemoryCache.get(url);
+  if (found !== undefined) {
+    assetMemoryCache.delete(url);
+    assetMemoryCache.set(url, found);
+  }
+  return found;
+}
+function writeAssetMemory(url: string, dataUrl: string): void {
+  if (dataUrl.length > 2_000_000 || assetMemoryCache.has(url)) return;
+  while (assetMemoryCache.size > 0 && assetMemoryChars + dataUrl.length > ASSET_MEMORY_MAX_CHARS) {
+    const oldest = assetMemoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    assetMemoryChars -= assetMemoryCache.get(oldest)?.length ?? 0;
+    assetMemoryCache.delete(oldest);
+  }
+  assetMemoryCache.set(url, dataUrl);
+  assetMemoryChars += dataUrl.length;
+}
+
 function openAssetDb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
     try {
@@ -250,7 +276,15 @@ async function hydratePendingAssets(
   // needed to open the page; skipping them keeps the pack fast and reliable.
   // Cap the number and total payload of extra assets too: huge galleries or
   // video sites otherwise add tens of megabytes and many round trips.
-  const allWanted = assets.filter((asset) => asset.kind !== 'media' && !/\.m?js(?:[?#]|$)/i.test(asset.url));
+  // Tokens that no longer occur in the packed HTML are never used; do not
+  // spend requests or bytes on them.
+  const usedTokens = new Set(snapshot.html.match(/wm-pending-(?:asset|script)-\d+/g) ?? []);
+  const allWanted = assets.filter(
+    (asset) =>
+      asset.kind !== 'media' &&
+      !/\.m?js(?:[?#]|$)/i.test(asset.url) &&
+      usedTokens.has(asset.token),
+  );
   const maxAssets = snapshot.packMode === 'advanced' ? 260 : 180;
   // Load critical assets before the frame starts: scripts, styles, data, fonts
   // and the first images in document order. Lazy images below the first view
@@ -265,11 +299,13 @@ async function hydratePendingAssets(
   const iconCap = heavy ? 4 : advanced ? 8 : 6;
   const dataCssCap = heavy ? 4 : advanced ? 8 : 5;
   const critical: PendingAsset[] = [];
+  const criticalUrls = new Set<string>();
   let criticalImages = 0;
   let criticalFonts = 0;
   let criticalIcons = 0;
   let criticalDataCss = 0;
   for (const asset of allWanted) {
+    if (criticalUrls.has(asset.url)) continue;
     if (heavy && asset.kind === 'image' && /\/_next\/image(?:\?|$)/i.test(asset.url)) continue;
     if (asset.kind === 'image') {
       if (criticalImages >= imageCap) continue;
@@ -285,6 +321,7 @@ async function hydratePendingAssets(
       criticalDataCss += 1;
     }
     if (critical.length >= maxAssets) break;
+    criticalUrls.add(asset.url);
     critical.push(asset);
   }
   const wanted = critical;
@@ -305,7 +342,7 @@ async function hydratePendingAssets(
   const db = await openAssetDb();
   const cachedAssets = await readCachedAssetMap(db);
   for (const asset of wanted) {
-    const cached = cachedAssets.get(asset.url);
+    const cached = cachedAssets.get(asset.url) ?? readAssetMemory(asset.url);
     if (cached) {
       dataByUrl.set(asset.url, cached);
       processed += 1;
@@ -333,6 +370,7 @@ async function hydratePendingAssets(
     const fresh: Array<{ url: string; dataUrl: string }> = [];
     for (const map of maps) {
       for (const [url, dataUrl] of map) {
+        writeAssetMemory(url, dataUrl);
         if (acceptedChars + dataUrl.length > payloadBudget) continue;
         acceptedChars += dataUrl.length;
         dataByUrl.set(url, dataUrl);
@@ -355,12 +393,10 @@ async function hydratePendingAssets(
   } catch {
     // Nothing to close.
   }
-  const tokenMap = new Map<string, string>();
   const stats = { ...snapshot.stats };
   let missingCount = 0;
   for (const asset of wanted) {
     const dataUrl = dataByUrl.get(asset.url);
-    tokenMap.set(asset.token, dataUrl ?? 'data:,');
     if (!dataUrl) {
       missingCount += 1;
       continue;
@@ -368,9 +404,6 @@ async function hydratePendingAssets(
     if (asset.kind === 'image') stats.images += 1;
     else if (asset.kind === 'font') stats.fonts += 1;
     else if (asset.kind === 'icon') stats.icons += 1;
-  }
-  for (const asset of assets) {
-    if (asset.kind === 'media') tokenMap.set(asset.token, 'data:,');
   }
   // Keep one copy of each asset data URL and resolve the short tokens inside
   // the snapshot runtime. Replacing every token in CSS and HTML repeated the
