@@ -2880,12 +2880,12 @@ function scriptUrl(raw,el){
   }
   if(typeof raw!=='string') return raw;
   var s=raw.trim();
-  if(/\.netlify\/scripts\/hud(?:[?#]|$)/i.test(s)) return 'data:text/javascript,';
+  if(s.indexOf('.netlify/scripts/hud')>=0) return 'data:text/javascript,';
   if(s.indexOf('data:,wm-pending-')===0) s=s.slice(6);
   if(!s||/^(?:data:|blob:|about:|javascript:)/i.test(s)) return raw;
   if(s.indexOf('wm-pending-')===0) return resolvePendingValue(s);
   var u=absoluteUrl(s);
-  if(u && /\.netlify\/scripts\/hud(?:[?#]|$)/i.test(u)) return 'data:text/javascript,';
+  if(u && u.indexOf('.netlify/scripts/hud')>=0) return 'data:text/javascript,';
   if(u && Object.prototype.hasOwnProperty.call(WM_SCRIPTS,u)) return resolvePendingValue(WM_SCRIPTS[u]);
   if(u && Object.prototype.hasOwnProperty.call(WM_ASSETS,u)) return resolvePendingValue(WM_ASSETS[u]);
   if(u){
