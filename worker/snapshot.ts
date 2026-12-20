@@ -761,12 +761,15 @@ function looksLikeTrackerScript(code: string): boolean {
   const live = code
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+  // Selectors such as $('.ad-section > .adsbygoogle:visible') are page layout,
+  // not ad loaders. Only drop the real adsbygoogle loader assignment or push.
+  const trackerScan = live.replace(/\badsbygoogle\b/g, 'adslot');
   return (
-    TRACKER_RE.test(live) ||
+    TRACKER_RE.test(trackerScan) ||
     /\bgtag\s*\(\s*['"]config['"]/.test(live) ||
     /\bfbq\s*\(\s*['"](?:init|track)/.test(live) ||
     /\b_hsq\.push\b/.test(live) ||
-    /\badsbygoogle\b/.test(live)
+    /\badsbygoogle\s*(?:=|\.[ \t]*push\b)/.test(live)
   );
 }
 

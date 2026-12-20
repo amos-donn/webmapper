@@ -772,7 +772,12 @@ async function runGameCheck(page, target, outDir, jsErrors) {
   let startCtl = null;
   const waitForStartMs = Number(game.waitForStartMs) || 0;
   const startWaitBegin = Date.now();
-  for (let wait = 0; wait < 32; wait += 1) {
+  while (waitForStartMs > 0 && !startCtl && Date.now() - startWaitBegin < waitForStartMs) {
+    startCtl = await findStartControl();
+    if (startCtl) break;
+    await page.waitForTimeout(700);
+  }
+  for (let wait = 0; wait < 32 && !startCtl; wait += 1) {
     states = await collectGameStates(page);
     chosen = chooseGameState(states, game);
     startCtl = await findStartControl();
@@ -780,8 +785,7 @@ async function runGameCheck(page, target, outDir, jsErrors) {
     const loading = /^\s*(loading|opening)\b/i.test(txt) || /\bloading the game\b/i.test(txt);
     const hasBigCanvas = Boolean(chosen && (chosen.canvases || []).some((c) => c.visible && c.cssWidth >= 120 && c.cssHeight >= 120));
     if (startCtl) break;
-    const stillWaitingForMenu = waitForStartMs > 0 && Date.now() - startWaitBegin < waitForStartMs;
-    if (!loading && (hasBigCanvas || txt.length > 40) && !stillWaitingForMenu) break;
+    if (!loading && (hasBigCanvas || txt.length > 40)) break;
     if (errorPatternTest(txt)) break;
     await page.waitForTimeout(700);
   }
