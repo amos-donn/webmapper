@@ -188,6 +188,31 @@ const TARGETS = [
     label: 'Wikimedia Commons photo gallery',
     url: 'https://commons.wikimedia.org/wiki/Main_Page',
   },
+  {
+    name: 'weather-nws',
+    label: 'National Weather Service home page',
+    url: 'https://www.weather.gov/',
+  },
+  {
+    name: 'library-loc',
+    label: 'Library of Congress home page',
+    url: 'https://www.loc.gov/',
+  },
+  {
+    name: 'edu-khanacademy',
+    label: 'Khan Academy learning home page',
+    url: 'https://www.khanacademy.org/',
+  },
+  {
+    name: 'recipe-allrecipes',
+    label: 'Allrecipes recipe home page',
+    url: 'https://www.allrecipes.com/',
+  },
+  {
+    name: 'parks-nps',
+    label: 'National Park Service home page',
+    url: 'https://www.nps.gov/index.htm',
+  },
 ];
 
 const GAME_TARGETS = [

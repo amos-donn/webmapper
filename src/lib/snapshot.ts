@@ -514,6 +514,7 @@ async function hydratePendingAssets(
   let criticalIcons = 0;
   let criticalDataCss = 0;
   for (const asset of allWanted) {
+    if (heavy && asset.kind === 'image' && /\/_next\/image(?:\?|$)/i.test(asset.url)) continue;
     if (asset.kind === 'image') {
       if (criticalImages >= imageCap) continue;
       criticalImages += 1;

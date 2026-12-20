@@ -1498,9 +1498,10 @@ function buildImportMap(ctx: PackContext): string {
 function collectDynamicScriptChunkUrls(
   ctx: PackContext,
   sources: Array<{ code: string; base: string; module?: boolean }>,
-): { scripts: string[]; styles: string[] } {
+): { scripts: string[]; styles: string[]; hotScripts: string[] } {
   const urls = new Set<string>();
   const styleUrls = new Set<string>();
+  const hotUrls = new Set<string>();
   const chunkLimit = ctx.advanced ? ADVANCED_MAX_DYNAMIC_SCRIPT_CHUNKS : MAX_DYNAMIC_SCRIPT_CHUNKS;
   const styleLimit = ctx.advanced ? 36 : 16;
   const pageDomain = (() => {
@@ -1510,20 +1511,23 @@ function collectDynamicScriptChunkUrls(
       return '';
     }
   })();
-  const add = (raw: string, base: string) => {
-    if (urls.size >= chunkLimit) return;
-    if (!raw) return;
+  const add = (raw: string, base: string, allowedHostSuffix = '', allowOverLimit = false) => {
+    if (!allowOverLimit && urls.size >= chunkLimit) return false;
+    if (!raw) return false;
     const resolved = resolveHttp(raw, base);
-    if (!resolved || isTrackerUrl(resolved) || resolved === ctx.pageUrl) return;
-    if (!/\.m?js(?:[?#]|$)/i.test(resolved)) return;
-    if (/\/(?:locales?|i18n|translations?|pages)\//i.test(resolved)) return;
+    if (!resolved || isTrackerUrl(resolved) || resolved === ctx.pageUrl) return false;
+    if (!/\.m?js(?:[?#]|$)/i.test(resolved)) return false;
+    if (/\/(?:locales?|i18n|translations?|pages)\//i.test(resolved)) return false;
     try {
-      const host = new URL(resolved).hostname;
-      if (pageDomain && siteDomain(host) !== pageDomain) return;
+      const host = new URL(resolved).hostname.toLowerCase();
+      const suffix = allowedHostSuffix.toLowerCase();
+      const hostAllowed = Boolean(suffix) && (host === suffix || host.endsWith(`.${suffix}`));
+      if (!hostAllowed && pageDomain && siteDomain(host) !== pageDomain) return false;
     } catch {
-      return;
+      return false;
     }
     urls.add(resolved);
+    return true;
   };
   const webpackRe =
     /["']([^"']*static\/chunks\/)["']\s*\+\s*\(\(\{([^{}]{0,6000})\}\)\[e\]\s*\|\|\s*e\)\s*\+\s*["']([^"']{0,8})["']\s*\+\s*\(\{([^{}]{0,8000})\}\)\[e\]\s*\+\s*["']([^"']{1,12})["']/g;
@@ -1576,6 +1580,73 @@ function collectDynamicScriptChunkUrls(
         }
       }
     }
+    // webpack 5 function-style runtimes name chunks with one object map:
+    //   r.u=function(e){return({55:"locale-en-us",7888:"locale-en"}[e]||e)+".js"}
+    // Only collect chunks that the entry bundle references often, plus the
+    // default en/en-US locale data; other lazy route chunks stay on demand.
+    const functionMapRe =
+      /([A-Za-z_$][\w$]*)\.u\s*=\s*function\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s*\(\s*\{([^{}]{1,16000})\}\s*\[\s*\2\s*\]\s*\|\|\s*\2\s*\)\s*\+\s*(["'])([^"']+)\4/g;
+    const functionMap = new RegExp(functionMapRe.source, functionMapRe.flags);
+    while ((match = functionMap.exec(code)) !== null && urls.size < chunkLimit) {
+      const publicVar = match[1];
+      const mapRaw = match[3];
+      const suffix = match[5];
+      let publicBase = '';
+      try {
+        const marker = `${publicVar}.p=`;
+        const at = code.indexOf(marker);
+        if (at >= 0) {
+          const quote = code[at + marker.length];
+          if (quote === '"' || quote === "'") {
+            const end = code.indexOf(quote, at + marker.length + 1);
+            if (end > at) publicBase = resolveHttp(code.slice(at + marker.length + 1, end), base) ?? '';
+          }
+        }
+      } catch {
+        publicBase = '';
+      }
+      if (!publicBase) {
+        try { publicBase = new URL(base).origin + '/'; } catch { publicBase = ctx.baseUrl; }
+      }
+      const baseDir = publicBase.endsWith('/') ? publicBase : `${publicBase}/`;
+      const counts = new Map<string, number>();
+      try {
+        const callPrefix = `${publicVar}.e(`;
+        let pos = 0;
+        while ((pos = code.indexOf(callPrefix, pos)) >= 0) {
+          const rest = code.slice(pos + callPrefix.length, pos + callPrefix.length + 16);
+          const idMatch = /^(\d+)\)/.exec(rest);
+          if (idMatch) counts.set(idMatch[1], (counts.get(idMatch[1]) ?? 0) + 1);
+          pos += callPrefix.length;
+        }
+      } catch {
+        // Keep the default set if the reference scan fails.
+      }
+      const mapIds = new Set<string>();
+      for (const entry of mapRaw.matchAll(/([A-Za-z0-9_$-]+)\s*:\s*["']([^"']+)["']/g)) {
+        if (urls.size >= chunkLimit + 12) break;
+        const id = entry[1];
+        const value = entry[2];
+        mapIds.add(id);
+        const isDefaultLocale = /(?:^|[-_/])en(?:-us)?$/i.test(value);
+        if ((counts.get(id) ?? 0) >= 8 || isDefaultLocale) {
+          const chunkUrl = `${baseDir}${value}${suffix}`;
+          if (add(chunkUrl, ctx.pageUrl, 'hsappstatic.net', true)) {
+            const resolved = resolveHttp(chunkUrl, ctx.pageUrl);
+            if (resolved) hotUrls.add(resolved);
+          }
+        }
+      }
+      for (const [id, count] of counts) {
+        if (count < 8 || mapIds.has(id)) continue;
+        if (urls.size >= chunkLimit + 12) break;
+        const chunkUrl = `${baseDir}${id}${suffix}`;
+        if (add(chunkUrl, ctx.pageUrl, 'hsappstatic.net', true)) {
+          const resolved = resolveHttp(chunkUrl, ctx.pageUrl);
+          if (resolved) hotUrls.add(resolved);
+        }
+      }
+    }
     const genericChunkRe =
       /\.u\s*=\s*([A-Za-z_$][\w$]*)\s*=>\s*\1\s*\+\s*(["'])([^"']*)\2\s*\+\s*\{([^{}]{1,3000})\}\s*\[\s*\1\s*\]\s*\+\s*(["'])([^"']*)\5/g;
     const genericCopy = new RegExp(genericChunkRe.source, genericChunkRe.flags);
@@ -1615,7 +1686,7 @@ function collectDynamicScriptChunkUrls(
       }
     }
   }
-  return { scripts: [...urls], styles: [...styleUrls] };
+  return { scripts: [...urls], styles: [...styleUrls], hotScripts: [...hotUrls] };
 }
 
 const LOCAL_IMAGE_PLACEHOLDER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -1712,6 +1783,7 @@ function buildRuntimeShim(
   return `<script id="wm-snapshot-runtime">(function(){
 var PAGE_URL=${pageJson};
 var WM_ADVANCED=${advanced ? 'true' : 'false'};
+try{ if(typeof window.gtag!=='function') window.gtag=function(){}; }catch(e){}
 var WM_DATA=${entriesJson};
 var WM_ASSETS=${assetsJson};
 var WM_SCRIPTS=${scriptsJson};
@@ -1719,6 +1791,9 @@ var WM_WORKERS=${workersJson};
 var WM_INLINED_SCRIPTS=${inlinedScriptsJson};
 var WM_INLINED_PATH={}, WM_INLINED_NAME={};
 (function(){ try{ for(var i=0;i<WM_INLINED_SCRIPTS.length;i++){ var u=WM_INLINED_SCRIPTS[i]; var pu=new URL(u); WM_INLINED_PATH[pu.pathname+pu.search]=u; var bn=decodeURIComponent(pu.pathname.split('/').pop()||''); if(bn) WM_INLINED_NAME[bn]=u; } }catch(e){} })();
+var WM_TRACKER_RE=/(google-analytics\\.com|googletagmanager\\.com|doubleclick\\.net|googleadservices\\.com|googlesyndication\\.com|adsbygoogle|facebook\\.net|platform\\.twitter\\.com|platform\\.linkedin\\.com|pinterest\\.com\\/ct|bat\\.bing\\.com|analytics\\.tiktok\\.com|heapanalytics\\.com|hs-scripts\\.com|hs-analytics\\.net|impactcdn\\.com|byspotify\\.com|zi-scripts\\.com|bzrcdn\\.openai\\.com\\/sdk\\/oaiq|hotjar\\.com|clarity\\.ms|segment\\.io|mixpanel\\.com|amplitude\\.com|sentry\\.io|newrelic\\.com|fullstory\\.com|mouseflow\\.com|quantserve\\.com|scorecardresearch\\.com|criteo\\.com|taboola\\.com|outbrain\\.com|intercom\\.io|drift\\.com|cloudflareinsights\\.com|plausible\\.io|statcounter\\.com|matomo|eventbrite\\.com\\/metrics\\/)/i;
+var WM_TRACKER_PATH_RE=/(\\/g\\/collect|\\/collect\\?|\\/analytics\\.js|\\/gtag\\/js|\\/beacon(\\?|$)|\\/simple\\.gif(?:\\?|$)|plugin\\/ga\\.js|\\/tracking\\/)/i;
+function wmIsTrackerUrl(value){ var s=String(value||''); return WM_TRACKER_RE.test(s) || WM_TRACKER_PATH_RE.test(s); }
 var wmEmbedRefusalSent=false;
 var wmLastRuntimeError='';
 function wmRememberRuntimeError(message){
@@ -1911,6 +1986,7 @@ function requestCapture(raw, kind, method){
   if(m!=='GET'&&m!=='HEAD') return Promise.resolve(null);
   var u=absoluteUrl(raw);
   if(!u||!/^https?:/i.test(u)) return Promise.resolve(null);
+  if(wmIsTrackerUrl(u)) return Promise.resolve(null);
   if(Object.prototype.hasOwnProperty.call(capturePending,u)) return capturePending[u];
   if(captureCount>=MAX_CAPTURES) return Promise.resolve(null);
   captureCount+=1;
@@ -2284,10 +2360,11 @@ window.fetch=function(input,init){
   return Promise.resolve(new Response('',{status:504,statusText:'Offline snapshot',headers:{'Content-Type':'text/plain'}}));
 };
 function FakeXHR(){
-  this.readyState=0;this.status=0;this.statusText='';this.responseText='';this.response='';this.responseType='';this.responseURL='';this.onreadystatechange=null;this.onload=null;this.onerror=null;this.onloadend=null;this.onprogress=null;this.onabort=null;this.ontimeout=null;this.withCredentials=false;this.timeout=0;this.upload={};this._headers={};this._listeners={};this._method='GET';this._url='';
+  this._readyState=0;this._status=0;this._statusText='';this._responseText='';this._response='';this._responseType='';this._responseURL='';this._responseXML=null;this._upload={};this._withCredentials=false;this._timeout=0;this._headers={};this._listeners={};this._method='GET';this._url='';
+  this.onreadystatechange=null;this.onload=null;this.onerror=null;this.onloadend=null;this.onprogress=null;this.onabort=null;this.ontimeout=null;
 }
 FakeXHR.prototype.open=function(method,url){
-  this._method=String(method||'GET').toUpperCase();this._url=absoluteUrl(url)||String(url);this.readyState=1;
+  this._method=String(method||'GET').toUpperCase();this._url=absoluteUrl(url)||String(url);this._readyState=1;
   if(typeof this.onreadystatechange==='function'){try{this.onreadystatechange();}catch(e){}}
 };
 FakeXHR.prototype.setRequestHeader=function(k,v){this._headers[String(k).toLowerCase()]=String(v);};
@@ -2314,7 +2391,7 @@ FakeXHR.prototype._fire=function(type){
 FakeXHR.prototype._deliver=function(entry){
   var self=this;
   if(!entry){
-    self.readyState=4;self.status=0;self.statusText='';self.responseText='';self.response='';
+    self._readyState=4;self._status=0;self._statusText='';self._responseText='';self._response='';
     self._fire('readystatechange');self._fire('error');self._fire('loadend');
     return;
   }
@@ -2323,15 +2400,15 @@ FakeXHR.prototype._deliver=function(entry){
     var mime=d.mime;
     var bytes=d.bytes;
     var text=d.text;
-    self._mime=mime;self.status=entry.status||200;self.statusText=entry.statusText||'OK';self.responseURL=entry.url||self._url;self._headersOut=entry.headers||{};
-    self.readyState=2;self._fire('readystatechange');
-    self.readyState=3;self.responseText=text;self.response=text;self._fire('progress');
-    var type=self.responseType;
-    if(type==='json'){try{self.response=JSON.parse(text);}catch(e){self.response=null;}}
-    else if(type==='arraybuffer'){self.response=bytes?bytes.slice().buffer:(new TextEncoder().encode(text)).buffer;}
-    else if(type==='blob'){self.response=new Blob([bytes||text],{type:mime});}
-    else if(type!=='text'){self.response=text;}
-    self.readyState=4;self._fire('readystatechange');self._fire('load');self._fire('loadend');
+    self._mime=mime;self._status=entry.status||200;self._statusText=entry.statusText||'OK';self._responseURL=entry.url||self._url;self._headersOut=entry.headers||{};
+    self._readyState=2;self._fire('readystatechange');
+    self._readyState=3;self._responseText=text;self._response=text;self._fire('progress');
+    var type=self._responseType;
+    if(type==='json'){try{self._response=JSON.parse(text);}catch(e){self._response=null;}}
+    else if(type==='arraybuffer'){self._response=bytes?bytes.slice().buffer:(new TextEncoder().encode(text)).buffer;}
+    else if(type==='blob'){self._response=new Blob([bytes||text],{type:mime});}
+    else if(type!=='text'){self._response=text;}
+    self._readyState=4;self._fire('readystatechange');self._fire('load');self._fire('loadend');
   },0);
 };
 FakeXHR.prototype.send=function(body){
@@ -2353,16 +2430,28 @@ FakeXHR.prototype.send=function(body){
       if(live) self._deliver(liveToEntry(live));
       else {
         reportBlocked(self._url,m,'xhr');
-        self.readyState=4;self.status=0;self.statusText='';self.responseText='';self.response='';
+        self._readyState=4;self._status=0;self._statusText='';self._responseText='';self._response='';
         self._fire('readystatechange');self._fire('error');self._fire('loadend');
       }
     });
     return;
   }
   reportBlocked(this._url,this._method,'xhr');
-  this.readyState=4;this.status=0;this.statusText='';this.responseText='';this.response='';
+  this._readyState=4;this._status=0;this._statusText='';this._responseText='';this._response='';
   this._fire('readystatechange');this._fire('error');this._fire('loadend');
 };
+(function(){
+  var props={readyState:['_readyState',false],status:['_status',false],statusText:['_statusText',false],responseURL:['_responseURL',false],response:['_response',false],responseText:['_responseText',false],responseXML:['_responseXML',false],responseType:['_responseType',true],withCredentials:['_withCredentials',true],timeout:['_timeout',true],upload:['_upload',false]};
+  for(var name in props){
+    (function(n,p){
+      var desc={configurable:true,enumerable:true,get:function(){return this[p[0]];}};
+      if(p[1]) desc.set=function(v){ if(n==='withCredentials') this[p[0]]=Boolean(v); else if(n==='timeout') this[p[0]]=Number(v)||0; else this[p[0]]=String(v); };
+      Object.defineProperty(FakeXHR.prototype,n,desc);
+    })(name,props[name]);
+  }
+})();
+FakeXHR.UNSENT=0;FakeXHR.OPENED=1;FakeXHR.HEADERS_RECEIVED=2;FakeXHR.LOADING=3;FakeXHR.DONE=4;
+FakeXHR.prototype.UNSENT=0;FakeXHR.prototype.OPENED=1;FakeXHR.prototype.HEADERS_RECEIVED=2;FakeXHR.prototype.LOADING=3;FakeXHR.prototype.DONE=4;
 window.XMLHttpRequest=FakeXHR;
 var wmWsSeq=0;
 var wmWsPending={};
@@ -3124,7 +3213,7 @@ function assetUrl(raw){
   return raw;
 }
 function reportMissingAsset(u){
-  if(!u||missingCount>=160||missingAssets[u]) return;
+  if(!u||wmIsTrackerUrl(u)||missingCount>=160||missingAssets[u]) return;
   var kind='image';
   if(/\.(?:woff2?|ttf|otf)(?:[?#]|$)/i.test(u)) kind='font';
   else if(/\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(u)) kind='media';
@@ -3734,17 +3823,23 @@ function rewriteAssetTree(root){
   if(root.querySelectorAll) list=list.concat([].slice.call(root.querySelectorAll('img,source,video,audio,track,input,link,image,use,script')));
   list.forEach(function(el){
     var tag=(el.tagName||'').toLowerCase();
+    if(tag==='script' && origGetAttribute.call(el,'type')==='application/x-wm-script-marker') return;
     if(tag==='source' && el.parentNode && (el.parentNode.tagName||'').toLowerCase()==='picture'){
       var pic=el.parentNode;
       var picImg=pic.querySelector?pic.querySelector('img'):null;
-      if(picImg && picImg.getAttribute('src')){ el.remove(); return; }
-      var picSet=el.getAttribute('srcset')||'';
-      var firstPart=picSet.split(',')[0]||'';
-      var firstUrl=firstPart.trim().split(' ')[0]||'';
-      if(picImg && firstUrl){
-        var picMapped=assetUrl(firstUrl);
-        if(picMapped!==firstUrl){ origSetAttribute.call(picImg,'src',picMapped); el.remove(); return; }
+      if(!picImg || !picImg.getAttribute('src')){
+        var picSet=el.getAttribute('srcset')||'';
+        var firstPart=picSet.split(',')[0]||'';
+        var firstUrl=firstPart.trim().split(' ')[0]||'';
+        if(picImg && firstUrl){
+          var picMapped=assetUrl(firstUrl);
+          if(picMapped!==firstUrl) origSetAttribute.call(picImg,'src',picMapped);
+        }
       }
+      // Keep the source node so React hydration sees the same tree; the
+      // image itself loads from the sibling img element.
+      try{ origRemoveAttribute.call(el,'srcset'); }catch(e){}
+      return;
     }
     var wmAttrChanged=false;
     ['src','srcset','poster'].forEach(function(attr){
@@ -4651,6 +4746,8 @@ async function packHtml(
       }
       const media = link.getAttribute('media');
       if (media) placeholder.setAttribute('media', media);
+      const linkId = link.getAttribute('id');
+      if (linkId) placeholder.setAttribute('id', linkId);
       placeholder.setAttribute('data-wm-href', url);
       link.replaceWith(placeholder);
       styleTasks.push({ el: placeholder, cssBase: url });
@@ -4896,6 +4993,15 @@ async function packHtml(
         // "chunk path empty" when it is missing. Give the inlined script a
         // fake currentScript that carries its original URL.
         let inlineCode = res.text;
+        if (/\/airgap\.js(?:[?#]|$)/i.test(url)) {
+          // Transcend Consent Manager refuses to start when its hostname is not
+          // in the site allowlist. The packed page runs in the Webmapper frame
+          // origin, so permit that origin as well.
+          inlineCode = inlineCode.replace(
+            /allowedHosts=\[([^\]]*)\]/,
+            'allowedHosts=[$1,location.hostname,location.host]',
+          );
+        }
         if (inlineCode.includes('currentScript')) {
           const scriptUrl = res.finalUrl || url;
           let scriptAttr = scriptUrl;
@@ -4910,6 +5016,24 @@ async function packHtml(
         }
         inlineCode = guardCrossOriginFrameAccess(inlineCode);
         const wasDeferred = script.hasAttribute('defer') || script.hasAttribute('async');
+        // Some libraries (OneTrust) find their own script tag with
+        // document.querySelector("script[src*='...']"). Keep an inert marker
+        // with the original address and data attributes once the active
+        // script is inlined without src.
+        const dataAttrs: Array<[string, string]> = [];
+        for (const [attrName, attrValue] of Object.entries(script.attributes)) {
+          const lower = attrName.toLowerCase();
+          if (lower.startsWith('data-') && lower !== 'data-wm-orig-src') dataAttrs.push([attrName, attrValue]);
+        }
+        if (dataAttrs.length > 0 && script.parentNode) {
+          const marker = parse('<script></script>', { blockTextElements: { script: true } }).querySelector('script');
+          if (marker) {
+            for (const [attrName, attrValue] of dataAttrs) marker.setAttribute(attrName, attrValue);
+            marker.setAttribute('src', url);
+            marker.setAttribute('type', 'application/x-wm-script-marker');
+            script.before(marker);
+          }
+        }
         // Some loaders (YouTube's base-js module manager) read script.src
         // after load to find their own base URL. Keep the original address in
         // a data attribute and let the runtime src getter expose it.
@@ -4997,8 +5121,18 @@ async function packHtml(
   const dynamicChunks = collectDynamicScriptChunkUrls(ctx, scriptSources);
   // Advanced mode loads lazy script chunks after the frame starts. The runtime
   // asks the host only for the chunks the page actually uses, so unused large
-  // chunks never delay the first paint.
-  if (!ctx.advanced) {
+  // chunks never delay the first paint. Exception: a few small chunks that the
+  // entry bundle references heavily (and the default en/en-US locale data) are
+  // fetched up front so the first screen's text can render without a roundtrip.
+  if (ctx.advanced) {
+    await mapLimit(dynamicChunks.hotScripts.slice(0, 12), 8, async (chunkUrl) => {
+      if (inlinedClassicUrls.has(chunkUrl) || ctx.scriptChunks.has(chunkUrl)) return;
+      const res = await fetchResource(ctx, chunkUrl, 'js');
+      if (res.ok && res.text !== undefined) {
+        ctx.scriptChunks.set(chunkUrl, `data:text/javascript;base64,${encodeTextBase64(res.text)}`);
+      }
+    });
+  } else {
     await mapLimit(dynamicChunks.scripts, 12, async (chunkUrl) => {
       if (inlinedClassicUrls.has(chunkUrl)) return;
       const res = await fetchResource(ctx, chunkUrl, 'js');
@@ -5401,7 +5535,8 @@ async function packHtml(
           .filter((value): value is { url: string; descriptor: string } => Boolean(value));
         if (mappedCandidates.length > 0) img.setAttribute('src', pickSrcsetUrl(mappedCandidates));
       }
-      source.remove();
+      source.removeAttribute('srcset');
+      source.removeAttribute('src');
       continue;
     }
     const srcset = source.getAttribute('srcset');
@@ -5502,6 +5637,7 @@ async function packHtml(
     }
     const tag = tagOf(el);
     if (tag === 'script') {
+      if (el.getAttribute('type') === 'application/x-wm-script-marker') continue;
       if (el.getAttribute('src')) {
         // Any script still carrying src is a non-JS data script; drop its src.
         el.removeAttribute('src');
