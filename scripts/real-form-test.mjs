@@ -13,13 +13,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const BASE = process.env.WM_BASE || 'https://amos-donn.github.io/webmapper/';
 const API = process.env.WM_API || 'https://webmapper-api-amos-donn.netlify.app';
-const TARGET = 'https://thejunkexpress.com/hello-world/';
+const TARGET = 'https://www.emanuelebartolesi.com/guestbook';
 const OUT = path.join(ROOT, 'harness-artifacts', 'pass3-real-form');
 
 const COMMENT =
   'Webmapper form test: harmless automated test message from a form-submit check. Please remove if not wanted.';
 const AUTHOR = 'Webmapper Test';
-const EMAIL = 'webmapper-test@example.com';
 
 async function main() {
   await mkdir(OUT, { recursive: true });
@@ -87,6 +86,15 @@ async function main() {
     ]).catch(() => 'timeout');
     result.packOutcome = outcome;
     if (outcome !== 'player') {
+      const errorHeading = ((await page.locator('[data-interact-error-url] h1').first().innerText().catch(() => '')) || '').trim();
+      const errorText = ((await page.locator('[data-interact-error-url]').first().innerText().catch(() => '')) || '').trim();
+      const errorCode = (await page.locator('[data-interact-error-code]').first().getAttribute('data-interact-error-code').catch(() => '')) || '';
+      const shot = path.join(OUT, 'pack-error.png');
+      await page.screenshot({ path: shot, fullPage: false }).catch(() => {});
+      result.screenshot = path.relative(ROOT, shot);
+      result.errorCode = errorCode;
+      result.errorHeading = errorHeading;
+      result.errorDetail = errorText.slice(0, 600);
       result.error = 'Pack did not reach the player state: ' + outcome;
       result.status = 'failed';
     } else {
@@ -95,7 +103,7 @@ async function main() {
       for (const candidate of page.frames()) {
         if (candidate === page.mainFrame()) continue;
         try {
-          const hasForm = await candidate.evaluate(() => Boolean(document.querySelector('#commentform, #comment, form[action*="wp-comments-post"]')));
+          const hasForm = await candidate.evaluate(() => Boolean(document.querySelector('#guestbook-form, #note, form[action*="formspree.io"]')));
           if (hasForm) {
             frame = candidate;
             break;
@@ -108,15 +116,14 @@ async function main() {
       } else {
         const before = await frame.evaluate(() => ({
           url: location.href,
-          formAction: document.querySelector('#commentform')?.getAttribute('action') || '',
-          hasComment: Boolean(document.querySelector('#comment')),
+          formAction: document.querySelector('#guestbook-form')?.getAttribute('action') || '',
+          hasNote: Boolean(document.querySelector('#note')),
         }));
         result.before = before;
         const comment = COMMENT;
         const author = AUTHOR;
-        const email = EMAIL;
         await frame.evaluate(
-          ({ comment, author, email }) => {
+          ({ comment, author }) => {
             const setValue = (selector, value) => {
               const el = document.querySelector(selector);
               if (!el) return false;
@@ -126,30 +133,29 @@ async function main() {
               el.dispatchEvent(new Event('change', { bubbles: true }));
               return true;
             };
-            setValue('#author', author);
-            setValue('#email', email);
-            setValue('#comment', comment);
+            setValue('#nickname', author);
+            setValue('#note', comment);
           },
-          { comment, author, email },
+          { comment, author },
         );
         await page.waitForTimeout(300);
-        await frame.locator('#submit').click({ timeout: 10000 }).catch(async () => {
+        await frame.locator('#guestbook-form button[type="submit"]').click({ timeout: 10000 }).catch(async () => {
           await frame.evaluate(() => {
-            const form = document.querySelector('#commentform');
+            const form = document.querySelector('#guestbook-form');
             if (form) form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
           });
         });
-        const deadline = Date.now() + 20000;
+        const deadline = Date.now() + 25000;
         let match = null;
         while (Date.now() < deadline) {
-          match = apiRequests.find((r) => r.targetUrl.includes('wp-comments-post.php'));
+          match = apiRequests.find((r) => r.targetUrl.includes('formspree.io/f/xleaadly'));
           if (match && match.status !== null) break;
           await page.waitForTimeout(200);
         }
         await page.waitForTimeout(1500);
         result.formSubmitRequest = match || null;
         result.status = match && match.status !== null && match.status >= 200 && match.status < 400 ? 'pass' : 'failed';
-        if (!result.formSubmitRequest) result.error = 'No wp-comments-post.php request reached /api/live-api';
+        if (!result.formSubmitRequest) result.error = 'No formspree note POST reached /api/live-api';
         const shot = path.join(OUT, 'after-submit.png');
         await page.screenshot({ path: shot, fullPage: false }).catch(() => {});
         result.screenshot = path.relative(ROOT, shot);

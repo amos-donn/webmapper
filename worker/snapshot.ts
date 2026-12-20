@@ -2623,6 +2623,7 @@ document.addEventListener('submit',function(e){
   var methodAttr=form.getAttribute('method');
   if((actionAttr===null||actionAttr==='')&&(methodAttr===null||methodAttr==='')) return;
   e.preventDefault();
+  try{ e.stopImmediatePropagation(); }catch(err){}
   if(scrollOnly||!WM_ADVANCED) return;
   wmSubmitForm(form);
 },true);
