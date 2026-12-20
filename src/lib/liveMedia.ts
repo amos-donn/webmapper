@@ -50,6 +50,21 @@ export async function relayWebSocketRequest(
 }
 
 const activeEventStreams = new Map<string, AbortController>();
+const eventStreamFailures = new Map<string, { count: number; at: number }>();
+const EVENT_STREAM_FAILURE_LIMIT = 3;
+const EVENT_STREAM_FAILURE_WINDOW_MS = 60_000;
+
+function eventStreamRetryBlocked(rawUrl: string): boolean {
+  const record = eventStreamFailures.get(rawUrl);
+  return Boolean(record && record.count >= EVENT_STREAM_FAILURE_LIMIT && Date.now() - record.at < EVENT_STREAM_FAILURE_WINDOW_MS);
+}
+
+function noteEventStreamFailure(rawUrl: string): void {
+  const now = Date.now();
+  const record = eventStreamFailures.get(rawUrl);
+  const count = record && now - record.at < EVENT_STREAM_FAILURE_WINDOW_MS ? record.count + 1 : 1;
+  eventStreamFailures.set(rawUrl, { count, at: now });
+}
 
 export function stopLiveEventStream(id: string): void {
   const controller = activeEventStreams.get(id);
@@ -66,6 +81,12 @@ export function startLiveEventStream(
   post: (payload: Record<string, unknown>) => void,
 ): void {
   stopLiveEventStream(id);
+  if (eventStreamRetryBlocked(rawUrl)) {
+    // A dead stream stops here after three failed opens or early ends in a
+    // minute, so page reconnect loops no longer call the API.
+    post({ type: 'event-source-error' });
+    return;
+  }
   const controller = new AbortController();
   activeEventStreams.set(id, controller);
   const send = (payload: Record<string, unknown>) => {
@@ -85,6 +106,7 @@ export function startLiveEventStream(
         signal: controller.signal,
       });
       if (!response.ok || !response.body) {
+        noteEventStreamFailure(rawUrl);
         send({ type: 'event-source-error' });
         finish();
         return;
@@ -127,9 +149,15 @@ export function startLiveEventStream(
         }
       }
       flushEvent();
-      if (!controller.signal.aborted) send({ type: 'event-source-end' });
+      if (!controller.signal.aborted) {
+        noteEventStreamFailure(rawUrl);
+        send({ type: 'event-source-end' });
+      }
     } catch {
-      if (!controller.signal.aborted) send({ type: 'event-source-error' });
+      if (!controller.signal.aborted) {
+        noteEventStreamFailure(rawUrl);
+        send({ type: 'event-source-error' });
+      }
     } finally {
       finish();
     }
@@ -170,7 +198,14 @@ export async function fetchLiveMedia(
     cache: 'no-store',
     signal,
   });
-  if (response.status !== 200 && response.status !== 206) return null;
+  if (response.status !== 200 && response.status !== 206) {
+    return {
+      ok: false,
+      status: response.status,
+      statusText: response.statusText || '',
+      url: rawUrl,
+    };
+  }
   const buffer = await response.arrayBuffer();
   let finalUrl = rawUrl;
   const rawFinal = response.headers.get('x-wm-final-url');

@@ -515,6 +515,7 @@ export function InteractView({
     Map<string, { pageUrl: string; assetUrl: string; kind: string; key: string; resolve: (value: string | null) => void }>
   >(new Map());
   const captureTimerRef = useRef<number | null>(null);
+  const captureFirstQueuedAtRef = useRef<number | null>(null);
   const [packError, setPackError] = useState<InteractPackError | null>(null);
   const [progress, setProgress] = useState<PackProgressState>({ steps: {}, active: null });
   const [readerNote, setReaderNote] = useState('');
@@ -537,7 +538,10 @@ export function InteractView({
   const missingCacheRef = useRef<Map<string, string>>(new Map());
   const missingTriedRef = useRef<Set<string>>(new Set());
   const missingTimerRef = useRef<number | null>(null);
+  const missingFirstQueuedAtRef = useRef<number | null>(null);
   const siteCookiesRef = useRef<Map<string, Map<string, string>>>(new Map());
+  const wsFailuresRef = useRef<Map<string, { count: number; at: number }>>(new Map());
+  const mediaForbiddenRef = useRef<Map<string, number>>(new Map());
   const lastBeatRef = useRef(Date.now());
   const frameReadyRef = useRef(false);
   frameReadyRef.current = frameReady;
@@ -1051,12 +1055,16 @@ export function InteractView({
       if (pending) return pending;
       const job = new Promise<string | null>((resolve) => {
         captureQueueRef.current.set(key, { pageUrl, assetUrl, kind, key, resolve });
-        if (captureTimerRef.current === null) {
-          captureTimerRef.current = window.setTimeout(() => {
-            captureTimerRef.current = null;
-            flushCaptureQueue();
-          }, 55);
-        }
+        const now = Date.now();
+        if (captureFirstQueuedAtRef.current === null) captureFirstQueuedAtRef.current = now;
+        if (captureTimerRef.current !== null) window.clearTimeout(captureTimerRef.current);
+        const elapsed = now - captureFirstQueuedAtRef.current;
+        const delay = Math.max(0, Math.min(450, 1400 - elapsed));
+        captureTimerRef.current = window.setTimeout(() => {
+          captureTimerRef.current = null;
+          captureFirstQueuedAtRef.current = null;
+          flushCaptureQueue();
+        }, delay);
       });
       captureInflightRef.current.set(key, job);
       return job;
@@ -1115,7 +1123,19 @@ export function InteractView({
           reply({ ok: false });
           return;
         }
+        const wsFailure = wsFailuresRef.current.get(rawUrl);
+        if (wsFailure && wsFailure.count >= 3 && Date.now() - wsFailure.at < 60_000) {
+          reply({ ok: false });
+          return;
+        }
         void relayWebSocketRequest(rawUrl, origin, message, messageBase64, data.binary === true).then((result) => {
+          if (result && result.ok) {
+            wsFailuresRef.current.delete(rawUrl);
+          } else {
+            const now = Date.now();
+            const recent = wsFailure && now - wsFailure.at < 60_000 ? wsFailure.count : 0;
+            wsFailuresRef.current.set(rawUrl, { count: recent + 1, at: now });
+          }
           reply(result ? { ...result } : { ok: false });
         });
         return;
@@ -1204,6 +1224,12 @@ export function InteractView({
         }
         const isMediaRequest =
           method === 'GET' && (typeof headers.range === 'string' || /(?:^|\.)googlevideo\.com$/.test(host));
+        if (isMediaRequest && (mediaForbiddenRef.current.get(rawUrl) || 0) >= 2) {
+          // This media URL already returned 403 twice. Stop calling the API
+          // for stale googlevideo links.
+          reply({ ok: false });
+          return;
+        }
         void (async () => {
           let payload: Record<string, unknown> = { ok: false };
           try {
@@ -1233,6 +1259,9 @@ export function InteractView({
                   signal: controller.signal,
                 });
                 result = (await response.json()) as LiveMediaPayload;
+              }
+              if (isMediaRequest && result && result.ok === false && Number(result.status) === 403) {
+                mediaForbiddenRef.current.set(rawUrl, (mediaForbiddenRef.current.get(rawUrl) || 0) + 1);
               }
               if (result && Array.isArray(result.setCookies)) {
                 const nextJar = new Map(jar ?? []);
@@ -1364,9 +1393,16 @@ export function InteractView({
         if (queue.size >= 160 || queue.has(missingUrl)) return;
         queue.set(missingUrl, kind);
         const pageUrl = active.url;
+        // Rolling idle window with a max wait. A fixed window flushed just
+        // before the next item arrived; no max let constant arrivals starve.
+        const now = Date.now();
+        if (missingFirstQueuedAtRef.current === null) missingFirstQueuedAtRef.current = now;
         if (missingTimerRef.current !== null) window.clearTimeout(missingTimerRef.current);
+        const elapsed = now - missingFirstQueuedAtRef.current;
+        const delay = Math.max(0, Math.min(450, 1400 - elapsed));
         missingTimerRef.current = window.setTimeout(() => {
           missingTimerRef.current = null;
+          missingFirstQueuedAtRef.current = null;
           const entries = [...queue.entries()];
           queue.clear();
           void (async () => {
@@ -1427,7 +1463,7 @@ export function InteractView({
               }
             }
           })();
-        }, 220);
+        }, delay);
         return;
       }
       if (data.type === 'navigate') {
@@ -1527,11 +1563,13 @@ export function InteractView({
         window.clearTimeout(missingTimerRef.current);
         missingTimerRef.current = null;
       }
+      missingFirstQueuedAtRef.current = null;
       missingQueueRef.current.clear();
       if (captureTimerRef.current !== null) {
         window.clearTimeout(captureTimerRef.current);
         captureTimerRef.current = null;
       }
+      captureFirstQueuedAtRef.current = null;
       for (const item of captureQueueRef.current.values()) {
         captureInflightRef.current.delete(item.key);
         item.resolve(null);

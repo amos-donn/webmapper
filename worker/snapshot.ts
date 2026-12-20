@@ -1425,6 +1425,8 @@ function collectDynamicScriptChunkUrls(
   return { scripts: [...urls], styles: [...styleUrls] };
 }
 
+const LOCAL_IMAGE_PLACEHOLDER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
 function parseSrcset(value: string): Array<{ url: string; descriptor: string }> {
   const out: Array<{ url: string; descriptor: string }> = [];
   const trimmed = value.trim();
@@ -3046,6 +3048,7 @@ function rewriteAssetAttr(tag,attr,value){
   return value;
 }
 var origSetAttribute=Element.prototype.setAttribute;
+var origRemoveAttribute=Element.prototype.removeAttribute;
 Element.prototype.setAttribute=function(name,value){
   try{
     var tag=(this.tagName||'').toLowerCase();
@@ -3061,7 +3064,8 @@ Element.prototype.setAttribute=function(name,value){
       value=scriptUrl(value,this);
     } else if(tag==='link'){
       if(attr==='href') value=assetUrl(value);
-    } else if(attr==='src'||attr==='poster'||attr==='srcset'||((attr==='href'||attr==='xlink:href')&&(tag==='image'||tag==='use'))){
+      else if(attr==='imagesrcset'||attr==='imagesizes') value=attr==='imagesrcset'?rewriteSrcset(value):value;
+    } else if(attr==='src'||attr==='poster'||attr==='srcset'||attr==='imagesrcset'||((attr==='href'||attr==='xlink:href')&&(tag==='image'||tag==='use'))){
       value=rewriteAssetAttr.call(this,tag,attr,value);
     }
   }catch(e){}
@@ -3076,6 +3080,15 @@ function hookAssetProp(proto,name,rewrite){
   }catch(e){}
 }
 var wmPendingImgs=[];
+try{
+  if(window.CSSStyleDeclaration&&CSSStyleDeclaration.prototype&&CSSStyleDeclaration.prototype.setProperty){
+    var wmOrigSetProp=CSSStyleDeclaration.prototype.setProperty;
+    CSSStyleDeclaration.prototype.setProperty=function(name,value,priority){
+      try{ if(typeof value==='string'&&value.indexOf('url(')>=0) value=rewriteStyleText(value); }catch(e){}
+      return wmOrigSetProp.call(this,name,value,priority);
+    };
+  }
+}catch(e){}
 try{
   var wmImgProto=window.HTMLImageElement&&HTMLImageElement.prototype;
   var wmImgSrcDesc=wmImgProto?Object.getOwnPropertyDescriptor(wmImgProto,'src'):null;
@@ -3112,6 +3125,9 @@ try{
 hookAssetProp(window.HTMLImageElement&&HTMLImageElement.prototype,'srcset',rewriteSrcset);
 hookAssetProp(window.HTMLSourceElement&&HTMLSourceElement.prototype,'src',assetUrl);
 hookAssetProp(window.HTMLSourceElement&&HTMLSourceElement.prototype,'srcset',rewriteSrcset);
+hookAssetProp(window.HTMLLinkElement&&HTMLLinkElement.prototype,'imageSrcSet',rewriteSrcset);
+hookAssetProp(window.HTMLLinkElement&&HTMLLinkElement.prototype,'imagesrcset',rewriteSrcset);
+hookAssetProp(window.HTMLLinkElement&&HTMLLinkElement.prototype,'imageSizes',function(v){return v;});
 var wmMediaEls=[];
 try{
   var wmNativeMediaSrc=window.HTMLMediaElement&&Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'src');
@@ -3503,6 +3519,11 @@ function rewriteAssetTree(root){
     if(tag==='link'){
       var href=el.getAttribute('href');
       if(href){var mapped=assetUrl(href); if(mapped!==href) origSetAttribute.call(el,'href',mapped);}
+      ['imagesrcset','imageSrcSet','imagesizes','imageSizes'].forEach(function(attr){
+        var val=el.getAttribute(attr);
+        if(val==null) return;
+        try{ origRemoveAttribute.call(el,attr); }catch(e){ try{ el.removeAttribute(attr); }catch(e2){} }
+      });
     }
     if(tag==='video'||tag==='audio'){
       try{
@@ -3565,7 +3586,7 @@ function startAssetTreeFix(){
         }
       }
     });
-    observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','srcset','poster','href','style']});
+    observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','srcset','poster','href','style','imagesrcset','imageSrcSet']});
   }catch(e){}
 }
 if(document.documentElement) startAssetTreeFix();
@@ -4334,6 +4355,12 @@ async function packHtml(
     const rel = (link.getAttribute('rel') ?? '').toLowerCase();
     const rels = rel.split(/\s+/).filter(Boolean);
     const href = link.getAttribute('href') ?? '';
+    // Next.js image preload links carry an imageSrcSet list. The browser
+    // preload scanner fetches every candidate before the runtime can rewrite
+    // it, which flooded /_next/image. Drop those attributes before HTML ships.
+    for (const attr of ['imageSrcSet', 'imagesrcset', 'imageSrcset', 'imageSizes', 'imagesizes']) {
+      if (link.hasAttribute(attr)) link.removeAttribute(attr);
+    }
     if (rels.includes('stylesheet')) {
       const url = resolveHttp(href, baseUrl);
       if (!url || isTrackerUrl(url)) {
@@ -5004,6 +5031,9 @@ async function packHtml(
       continue;
     }
     const mapped = ctx.assetDataUrls.get(task.url);
+    for (const attr of ['imageSrcSet', 'imagesrcset', 'imageSrcset', 'imageSizes', 'imagesizes']) {
+      if (task.el.hasAttribute(attr)) task.el.removeAttribute(attr);
+    }
     if (mapped) {
       task.el.setAttribute('href', mapped);
       task.el.removeAttribute('crossorigin');
@@ -5035,9 +5065,18 @@ async function packHtml(
     if (rawSrc) {
       const mapped = applyUrl(rawSrc, 'image');
       if (mapped) img.setAttribute('src', mapped);
-      else if (!/^(?:data:|blob:)/i.test(rawSrc)) img.removeAttribute('src');
+      else if (!/^(?:data:|blob:)/i.test(rawSrc)) {
+        const resolved = resolveHttp(rawSrc, baseUrl);
+        img.setAttribute('src', resolved && /\/_next\/image\?/i.test(resolved) ? LOCAL_IMAGE_PLACEHOLDER : '');
+        if (!resolved || !/\/_next\/image\?/i.test(resolved)) img.removeAttribute('src');
+      }
     }
-    const srcset = img.getAttribute('srcset');
+    let srcset = '';
+    for (const attr of ['srcset', 'srcSet', 'imagesrcset', 'imageSrcSet', 'imageSrcset']) {
+      const value = img.getAttribute(attr);
+      if (value && !srcset) srcset = value;
+      if (img.hasAttribute(attr)) img.removeAttribute(attr);
+    }
     if (srcset) {
       const mappedCandidates = parseSrcset(srcset)
         .map((candidate) => {
@@ -5048,7 +5087,9 @@ async function packHtml(
       if (!img.getAttribute('src') && mappedCandidates.length > 0) {
         img.setAttribute('src', pickSrcsetUrl(mappedCandidates));
       }
-      img.removeAttribute('srcset');
+    }
+    if (!img.getAttribute('src') && /\/_next\/image\?/i.test(srcset)) {
+      img.setAttribute('src', LOCAL_IMAGE_PLACEHOLDER);
     }
   }
 

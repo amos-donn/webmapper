@@ -40,11 +40,35 @@ const ASSET_BATCH_CONCURRENCY = 8;
 
 // Keep each fetch-assets call inside the free plan CPU and memory limits, but
 // group more images/scripts per call to cut round trips on heavy pages.
-function assetBatchLimit(kind: string): number {
-  if (kind === 'data') return 1;
-  // Netlify caps streamed responses at 20 MB. Four 3.5 MB assets stay below
-  // that cap after base64 encoding, which adds about one third in size.
-  return 4;
+// Batch pending assets by rough size weight, not by kind. Grouping by kind
+// left one- or two-item leftovers for every kind and created single-item calls.
+function pendingAssetWeight(kind: string, url: string): number {
+  if (kind === 'data') return 8;
+  if (
+    kind === 'media' ||
+    /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov|glb|gltf|ktx2|hdr)(?:[?#]|$)/i.test(url)
+  ) {
+    return 8;
+  }
+  if (kind === 'js' || kind === 'css') return 4;
+  return 2;
+}
+function batchPendingAssets(assets: PendingAsset[]): PendingAsset[][] {
+  const batches: PendingAsset[][] = [];
+  let current: PendingAsset[] = [];
+  let weight = 0;
+  for (const asset of assets) {
+    const itemWeight = pendingAssetWeight(asset.kind, asset.url);
+    if (current.length > 0 && (current.length >= 16 || weight + itemWeight > 16)) {
+      batches.push(current);
+      current = [];
+      weight = 0;
+    }
+    current.push(asset);
+    weight += itemWeight;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
 }
 const SNAPSHOT_MEMORY_TTL_MS = 5 * 60 * 1000;
 
@@ -510,21 +534,8 @@ async function hydratePendingAssets(
   }
   if (processed > 0) onProgress?.({ stage: 'assets', done: processed, total });
   const missing = wanted.filter((asset) => !dataByUrl.has(asset.url));
-  // Group by kind so mixed pending lists do not turn into many one-item calls.
-  const batches: PendingAsset[][] = [];
-  const kindOrder = ['image', 'font', 'icon', 'css', 'js', 'media', 'data'];
-  for (const kind of kindOrder) {
-    const ofKind = missing.filter((asset) => asset.kind === kind);
-    if (ofKind.length === 0) continue;
-    const limit = assetBatchLimit(kind);
-    for (let index = 0; index < ofKind.length; index += limit) {
-      batches.push(ofKind.slice(index, index + limit));
-    }
-  }
-  const other = missing.filter((asset) => !kindOrder.includes(asset.kind));
-  for (let index = 0; index < other.length; index += 16) {
-    batches.push(other.slice(index, index + 16));
-  }
+  // Combine small leftovers from different kinds into the same batch.
+  const batches = batchPendingAssets(missing);
   let skippedForTime = false;
   for (let index = 0; index < batches.length; index += ASSET_BATCH_CONCURRENCY) {
     if (Date.now() >= deadline) {
