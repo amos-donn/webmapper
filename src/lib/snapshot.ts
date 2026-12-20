@@ -43,7 +43,9 @@ const ASSET_BATCH_CONCURRENCY = 8;
 // Batch pending assets by rough size weight, not by kind. Grouping by kind
 // left one- or two-item leftovers for every kind and created single-item calls.
 function pendingAssetWeight(kind: string, url: string): number {
-  if (kind === 'data') return 8;
+  // Stylesheet data (including lazy CSS chunks found in scripts) is small;
+  // packing them two per request made heavy pages issue dozens of tiny calls.
+  if (kind === 'data') return /\.css(?:[?#]|$)/i.test(url) ? 2 : 4;
   if (
     kind === 'media' ||
     /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov|glb|gltf|ktx2|hdr)(?:[?#]|$)/i.test(url)

@@ -998,11 +998,15 @@ function collectScriptAssetRefs(
     if (!raw || raw.length > 360) continue;
     if (/^(?:data:|blob:|about:|javascript:|#)/i.test(raw)) continue;
     if (raw.includes('${') || raw.includes('\\')) continue;
+    // Minified bundles contain template fragments with code punctuation inside
+    // apparent asset strings. They turn into bogus fetch-assets requests.
+    if (/[`"'<>(){}\[\]\s]|%60/.test(raw)) continue;
     if (/\.html?(?:[?#]|$)/i.test(raw) && /^(?:\/\/|https?:)/i.test(raw) === false && raw.includes('://')) continue;
     const base = raw.startsWith('./') || raw.startsWith('../') ? sourceBase : ctx.baseUrl;
     const resolved = resolveHttp(raw, base);
     if (!resolved || isTrackerUrl(resolved) || isStaticDocNoiseUrl(resolved)) continue;
     if (/\.wasm(?:[?#]|$)/i.test(resolved)) continue;
+    if (/\.rtl\.(?:min\.)?css(?:[?#]|$)/i.test(resolved)) continue;
     if (/\/$/.test(resolved)) continue;
     const kind: ResourceKind = /\.wasm(?:[?#]|$)/i.test(resolved)
       ? 'data'
@@ -1292,10 +1296,25 @@ function rewriteDynamicImportExpressions(code: string, moduleUrl: string): strin
  */
 export function guardCrossOriginFrameAccess(code: string): string {
   if (!code) return code;
-  if (!/\.(?:top|parent)\.(?:document|location)\b/.test(code) && !/location\.search\s*:\s*[A-Za-z_$]/.test(code)) {
+  // The API and the browser packer can both run this guard on one script.
+  // Once guarded, leave the fallback wrappers alone so nested reads are not
+  // generated around the same expression.
+  if (code.includes('_wmFrameRead')) return code;
+  if (
+    !/\.(?:top|parent)\.(?:document|location)\b/.test(code) &&
+    !/location\.search\s*:\s*[A-Za-z_$]/.test(code) &&
+    !/\.parentNode\.replaceChild\s*\(/.test(code)
+  ) {
     return code;
   }
   let out = code;
+  // Some sites schedule a node swap with setTimeout while another site
+  // script has already detached that placeholder. Skip the swap when the
+  // placeholder has no parent, instead of throwing a TypeError at the timer.
+  out = out.replace(
+    /\b([A-Za-z_$][\w$]*)\.parentNode\.replaceChild\(\s*([A-Za-z_$][\w$]*)\s*,\s*\1\s*\)/g,
+    '($1.parentNode&&$1.parentNode.replaceChild($2,$1))',
+  );
   // BBC's dotcom bootstrap reads top.location.search when it thinks it is
   // embedded. The fallback is its own current location search value.
   out = out.replace(
@@ -1303,8 +1322,12 @@ export function guardCrossOriginFrameAccess(code: string): string {
     (_full, topVar: string, selfVar: string, resultVar: string, fallback: string) =>
       `{top:${topVar},self:${selfVar}}=window,${resultVar}=${fallback}`,
   );
+  // Leave document.cookie probes alone: sites often wrap them in their own
+  // try/catch to decide whether the top frame is same-origin. Swallowing the
+  // throw makes the site return a cross-origin top window as an alias and
+  // crash later when it reads .document from that alias.
   out = out.replace(
-    /\b([A-Za-z_$][\w$]*)\.(top|parent)\.document\b/g,
+    /\b([A-Za-z_$][\w$]*)\.(top|parent)\.document\b(?!\s*\.cookie\b)/g,
     (_full, owner: string, side: string) =>
       `(function(){try{return ${owner}.${side}.document}catch(_wmFrameRead){return document}})()`,
   );
@@ -1686,6 +1709,11 @@ var WM_INLINED_SCRIPTS=${inlinedScriptsJson};
 var WM_INLINED_PATH={}, WM_INLINED_NAME={};
 (function(){ try{ for(var i=0;i<WM_INLINED_SCRIPTS.length;i++){ var u=WM_INLINED_SCRIPTS[i]; var pu=new URL(u); WM_INLINED_PATH[pu.pathname+pu.search]=u; var bn=decodeURIComponent(pu.pathname.split('/').pop()||''); if(bn) WM_INLINED_NAME[bn]=u; } }catch(e){} })();
 var wmEmbedRefusalSent=false;
+var wmLastRuntimeError='';
+function wmRememberRuntimeError(message){
+  var text=String(message||'').replace(/\s+/g,' ').trim();
+  if(text) wmLastRuntimeError=text.slice(0,180);
+}
 function wmReportEmbedRefusal(message){
   if(wmEmbedRefusalSent) return;
   var text=String(message||'');
@@ -1693,8 +1721,24 @@ function wmReportEmbedRefusal(message){
   wmEmbedRefusalSent=true;
   try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'blocked',heading:'This site does not allow embedding',message:'This site refuses to run inside another page frame ('+text.slice(0,140)+'). Webmapper stopped the offline player and did not try to get around the site rule. Open the live page to use it.',url:String(PAGE_URL||location.href)},'*');}catch(e){}
 }
-try{window.addEventListener('error',function(ev){var msg=(ev&&ev.error&&ev.error.message)||(ev&&ev.message)||'';wmReportEmbedRefusal(msg);});}catch(e){}
-try{window.addEventListener('unhandledrejection',function(ev){var reason=ev&&ev.reason;var msg=(reason&&reason.message)||String(reason||'');wmReportEmbedRefusal(msg);});}catch(e){}
+try{window.addEventListener('error',function(ev){var msg=(ev&&ev.error&&ev.error.message)||(ev&&ev.message)||'';wmRememberRuntimeError(msg);wmReportEmbedRefusal(msg);});}catch(e){}
+try{window.addEventListener('unhandledrejection',function(ev){var reason=ev&&ev.reason;var msg=(reason&&reason.message)||String(reason||'');wmRememberRuntimeError(msg);wmReportEmbedRefusal(msg);});}catch(e){}
+function wmWatchFrameErrors(){
+  try{
+    var frames=document.querySelectorAll('iframe');
+    for(var i=0;i<frames.length;i++){
+      try{
+        var win=frames[i].contentWindow;
+        if(!win||win.__wmErrorWatched) continue;
+        win.__wmErrorWatched=true;
+        win.addEventListener('error',function(ev){var msg=(ev&&ev.error&&ev.error.message)||(ev&&ev.message)||'';wmRememberRuntimeError(msg);});
+        win.addEventListener('unhandledrejection',function(ev){var reason=ev&&ev.reason;var msg=(reason&&reason.message)||String(reason||'');wmRememberRuntimeError(msg);});
+      }catch(e){}
+    }
+  }catch(e){}
+}
+try{new MutationObserver(wmWatchFrameErrors).observe(document.documentElement||document,{childList:true,subtree:true});}catch(e){}
+setInterval(wmWatchFrameErrors,250);
 var WM_PENDING=(window.__wmPending&&typeof window.__wmPending==='object')?window.__wmPending:{};
 var WM_PENDING_CSS={};
 function wmStripEmptyFontFaces(){
@@ -4154,8 +4198,12 @@ function wmCheckStuckBoot(){
     wmBootHits++;
     if(wmBootHits<2) return;
     siteErrorSent=true;
-    var bootMsg='Webmapper packed this page, but its app did not start inside the offline player. It may need a live service or a browser feature Webmapper does not have. Try again, or open the live page.';
-    try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:'This page did not start offline',message:bootMsg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
+    var bootError=wmLastRuntimeError;
+    try{if(!bootError&&window.google&&window.google.ima) bootError='IMA SDK is either not loaded from a google domain or is not a supported version.';}catch(e){}
+    try{if(!bootError){var pw=window;for(var pi=0;pi<3&&pw;pi++){pw=pw.parent;if(!pw||pw===window)break;if(pw.google&&pw.google.ima){bootError='IMA SDK is either not loaded from a google domain or is not a supported version.';break;}}}}catch(e){}
+    var bootMsg='Webmapper packed this page, but its app did not start inside the offline player. It may need a live service or a browser feature Webmapper does not have.'+(bootError?' The site script stopped with: "'+bootError+'".':'')+' Try again, or open the live page.';
+    var isGame=/IMA SDK/i.test(bootError)||String(PAGE_URL||'').indexOf('/g/')>=0;
+    try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'unpackable',heading:isGame?'This game did not start offline':'This page did not start offline',message:bootMsg,url:String(PAGE_URL||location.href)},'*');}catch(e){}
   }catch(e){}
 }
 setTimeout(wmCheckStuckBoot,10000);

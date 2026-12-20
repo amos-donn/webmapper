@@ -138,6 +138,31 @@ const TARGETS = [
     label: 'React Router SPA docs with client routing',
     url: 'https://reactrouter.com/',
   },
+  {
+    name: 'gov-irs-form',
+    label: 'IRS Form W-9 page',
+    url: 'https://www.irs.gov/forms-pubs/about-form-w-9',
+  },
+  {
+    name: 'news-independent-home',
+    label: 'The Independent news homepage',
+    url: 'https://www.independent.co.uk/',
+  },
+  {
+    name: 'saas-dropbox-login',
+    label: 'Dropbox login',
+    url: 'https://dropbox.com/login',
+  },
+  {
+    name: 'wiki-arch-links',
+    label: 'Arch Wiki main page',
+    url: 'https://wiki.archlinux.org/title/Main_page',
+  },
+  {
+    name: 'gallery-nasa',
+    label: 'NASA image gallery',
+    url: 'https://images.nasa.gov/',
+  },
 ];
 
 const GAME_TARGETS = [
@@ -256,6 +281,7 @@ function parseArgs() {
     packTimeoutMs: 120000,
     youtubeUrl: '',
     headed: false,
+    mapFullPage: false,
   };
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -267,9 +293,10 @@ function parseArgs() {
     else if (arg === '--timeout-ms') options.packTimeoutMs = Number(args[++i]) || 120000;
     else if (arg === '--only') options.only = args[++i].split(',').map((s) => s.trim());
     else if (arg === '--youtube-url') options.youtubeUrl = args[++i];
+    else if (arg === '--map-full-page') options.mapFullPage = true;
     else if (arg === '--headed') options.headed = true;
     else if (arg === '--help' || arg === '-h') {
-      console.log('Usage: node scripts/interact-harness.mjs [--label name] [--base url] [--api url] [--only target1,target2|games] [--youtube-url url] [--settle-ms ms] [--timeout-ms ms] [--out dir]');
+      console.log('Usage: node scripts/interact-harness.mjs [--label name] [--base url] [--api url] [--only target1,target2|games] [--youtube-url url] [--settle-ms ms] [--timeout-ms ms] [--out dir] [--map-full-page]');
       process.exit(0);
     }
   }
@@ -1785,6 +1812,156 @@ async function runTarget(browser, target, options, outDir) {
   return result;
 }
 
+async function runMapFullPage(browser, target, options, outDir) {
+  const slug = targetSlug(target.name);
+  const startedAt = Date.now();
+  const jsErrors = [];
+  const result = {
+    name: target.name,
+    label: target.label,
+    url: target.url,
+    mode: 'map-full-page',
+    base: options.base,
+    apiBase: options.api,
+    startedAt: new Date(startedAt).toISOString(),
+    status: 'not-started',
+    loadMs: null,
+    packMs: null,
+    mapMs: null,
+    totalMs: null,
+    error: '',
+    errorCode: '',
+    errorHeading: '',
+    screenshot: '',
+    screenshotLooksRight: null,
+    visualSummary: '',
+    runtimeAttempts: 0,
+    runtimeAttemptsByKind: {},
+    liveRequestsAttempted: 0,
+    captureRequestsAttempted: 0,
+    missingAssetsAttempted: 0,
+    blockedMessages: [],
+    runtimeRequestsToApi: 0,
+    apiRequests: 0,
+    apiRequestsByPath: {},
+    apiBytes: 0,
+    jsErrors,
+    ui: {},
+    frames: [],
+    youtubePlayback: null,
+    hostMessages: [],
+    attemptRows: [],
+    callTypeResults: null,
+    callTypeError: '',
+    callTypes: null,
+    game: null,
+  };
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.on('pageerror', (error) => {
+    if (jsErrors.length < 60) jsErrors.push({ text: String(error?.message || error).slice(0, 500), source: 'pageerror' });
+  });
+  try {
+    await page.goto(options.base, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.waitForTimeout(400);
+    await page.locator('[data-start-card="map"]').click({ timeout: 15000 });
+    const input = page.locator('input[aria-label="Web address"]');
+    await input.waitFor({ state: 'visible', timeout: 15000 });
+    await input.fill(target.url);
+    const mapStart = Date.now();
+    await page.locator('button.btn-map').click();
+    // Wait for the mapped page card, then turn on the Full page setting.
+    await page
+      .waitForFunction(
+        () => {
+          const btn = document.querySelector('button.btn-map');
+          return Boolean(btn && !btn.disabled && document.querySelector('.page-panel, [data-page-id]'));
+        },
+        { timeout: options.packTimeoutMs },
+      )
+      .catch(() => {});
+    await page.waitForTimeout(1000);
+    const onToggle = page.locator('button.fullpage-switch-btn').filter({ hasText: /^On$/ }).first();
+    if ((await onToggle.count()) > 0) {
+      const pressed = await onToggle.getAttribute('aria-pressed').catch(() => null);
+      if (pressed !== 'true') await onToggle.click({ timeout: 4000 }).catch(() => {});
+    }
+    const readBtn = page.locator('[data-full-page-from-inspector="true"]').first();
+    await readBtn.waitFor({ state: 'visible', timeout: options.packTimeoutMs });
+    result.mapMs = Date.now() - mapStart;
+    const packStart = Date.now();
+    await readBtn.click();
+    const outcome = await Promise.race([
+      page
+        .waitForSelector('[data-full-page-status="ok"], [data-full-page-status="error"]', {
+          timeout: options.packTimeoutMs,
+        })
+        .then(() => 'done')
+        .catch(() => 'timeout'),
+      page.waitForTimeout(options.packTimeoutMs).then(() => 'timeout'),
+    ]);
+    result.packMs = Date.now() - packStart;
+    const view = page.locator('[data-full-page-view="true"]').first();
+    const status = await view.getAttribute('data-full-page-status').catch(() => null);
+    result.ui.status = status || 'unknown';
+    if (status === 'ok' && outcome === 'done') {
+      result.status = 'player';
+      result.loadMs = result.packMs;
+      await page.waitForTimeout(otherSettle(options.settleMs));
+      const frames = [];
+      for (const frame of page.frames()) {
+        if (frame === page.mainFrame()) continue;
+        try {
+          const info = await frame.evaluate(() => ({
+            title: document.title,
+            textLength: (document.body?.innerText || '').trim().length,
+            images: [...document.querySelectorAll('img')].filter((img) => {
+              const r = img.getBoundingClientRect();
+              return r.width > 4 && r.height > 4;
+            }).length,
+            canvases: document.querySelectorAll('canvas').length,
+          }));
+          frames.push(info);
+        } catch {}
+      }
+      result.frames = frames;
+      result.runtimeAttemptsByKind = { fullPageFrames: frames.length };
+      const text = Math.max(0, ...frames.map((f) => f.textLength || 0));
+      const images = frames.reduce((sum, f) => sum + (f.images || 0), 0);
+      result.ui.stats = `frames=${frames.length} text=${text} images=${images}`;
+      result.screenshotLooksRight = frames.some((f) => (f.textLength || 0) > 20 || (f.images || 0) > 0);
+      result.visualSummary = result.screenshotLooksRight
+        ? `Map full page rendered: frames=${frames.length}, text=${text} chars, images=${images}`
+        : 'Map full page opened but no visible text or images found';
+    } else if (status === 'error') {
+      result.status = 'error';
+      result.loadMs = result.packMs;
+      result.errorCode = (await view.getAttribute('data-full-page-error-code').catch(() => '')) || '';
+      const errBox = page.locator('[data-full-page-error="true"]').first();
+      result.errorHeading = ((await errBox.locator('h1, h2, h3, .full-page-state-title').first().innerText().catch(() => '')) || '').trim().slice(0, 200);
+      result.error = ((await errBox.innerText().catch(() => '')) || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+      result.screenshotLooksRight = false;
+      result.visualSummary = `Map full page refusal/error: ${result.errorHeading || result.error}`;
+    } else {
+      result.status = 'timeout';
+      result.error = `Map full page did not finish after ${options.packTimeoutMs} ms`;
+    }
+    result.screenshot = path.relative(ROOT, path.join(outDir, `${slug}-map-full-page.png`));
+    await page.screenshot({ path: path.join(outDir, `${slug}-map-full-page.png`) }).catch(() => {});
+    result.totalMs = Date.now() - startedAt;
+  } catch (error) {
+    result.status = 'harness-error';
+    result.error = String(error && error.message ? error.message : error).slice(0, 600);
+    await page.screenshot({ path: path.join(outDir, `${slug}-map-full-page-error.png`) }).catch(() => {});
+  }
+  await context.close();
+  return result;
+}
+
+function otherSettle(settleMs) {
+  return Math.min(Math.max(400, Number(settleMs) || 1200), 3000);
+}
+
 function printSummary(results, outDir) {
   console.log(`\nInteract harness run: ${outDir}`);
   for (const r of results) {
@@ -1852,7 +2029,9 @@ async function main() {
         args: ['--no-sandbox', '--disable-dev-shm-usage'],
       });
       try {
-        result = await runTarget(browser, target, options, outDir);
+        result = options.mapFullPage
+          ? await runMapFullPage(browser, target, options, outDir)
+          : await runTarget(browser, target, options, outDir);
       } finally {
         await browser.close();
       }
