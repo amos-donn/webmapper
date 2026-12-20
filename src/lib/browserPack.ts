@@ -176,7 +176,7 @@ function queueProxyFetch(item: ProxyQueueItem): void {
   proxyFlushTimer = window.setTimeout(() => {
     proxyFlushTimer = null;
     flushProxyQueue();
-  }, 0);
+  }, 20);
 }
 
 function installProxyFetch(): void {
