@@ -313,6 +313,32 @@ const TARGETS = [
     label: 'Scientific American home page',
     url: 'https://www.scientificamerican.com/',
   },
+  {
+    name: 'gov-uspto',
+    label: 'U.S. Patent and Trademark Office home page',
+    url: 'https://www.uspto.gov/',
+  },
+  {
+    name: 'gov-dol',
+    label: 'U.S. Department of Labor home page',
+    url: 'https://www.dol.gov/',
+  },
+  {
+    name: 'edu-notredame',
+    label: 'University of Notre Dame home page',
+    url: 'https://www.nd.edu/',
+  },
+  {
+    name: 'gov-cdc',
+    label: 'Centers for Disease Control and Prevention home page',
+    url: 'https://www.cdc.gov/',
+  },
+  {
+    name: 'science-nhm',
+    label: 'Natural History Museum home page',
+    url: 'https://www.nhm.ac.uk/',
+  },
+
 ];
 
 const GAME_TARGETS = [

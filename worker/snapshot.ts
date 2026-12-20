@@ -224,6 +224,7 @@ const MAX_STYLESHEETS = 20;
 const MAX_RUNTIME_ENDPOINTS = 24;
 const FETCH_TIMEOUT_MS = 6_000;
 const PACK_ASSET_TIMEOUT_MS = 5_000;
+const HTML_DATA_ASSET_TIMEOUT_MS = 1_500;
 const PACK_DEADLINE_MS = 28_000;
 const MAX_IMPORT_DEPTH = 5;
 const ADVANCED_MAX_PACK_FETCHES = 480;
@@ -6710,11 +6711,19 @@ export async function fetchPendingAssets(
       : /^css$/i.test(rawHint)
         ? 'css'
         : guessKind(resolved, hint);
+    const isHtmlDataSeed =
+      kind === 'data' && /\.(?:x?html?|shtml)(?:[?#]|$)/i.test(resolved);
     let response: Response | null = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const remaining = batchDeadline - Date.now();
       if (remaining <= 0) return { url: rawUrl, error: 'timeout' };
-      const itemTimeout = Math.max(250, Math.min(isLargeAsset ? 20_000 : PACK_ASSET_TIMEOUT_MS, remaining));
+      const itemTimeout = Math.max(
+        250,
+        Math.min(
+          isLargeAsset ? 20_000 : isHtmlDataSeed ? HTML_DATA_ASSET_TIMEOUT_MS : PACK_ASSET_TIMEOUT_MS,
+          remaining,
+        ),
+      );
       try {
         const headers: Record<string, string> = {
           'User-Agent': USER_AGENT,
