@@ -24,6 +24,7 @@ const ERROR_HEADINGS: Record<SnapshotErrorCode, string> = {
   robots: 'This page is off limits to automated readers',
   redirects: 'This address redirects too many times',
   blocked: 'This site blocked the reader',
+  rate_limited: 'This site is limiting automated readers (HTTP 429)',
   site_error: 'This site returned an error page',
   not_found: 'This page was not found',
   http_error: 'Webmapper could not read this page',
@@ -37,6 +38,8 @@ const ERROR_HEADINGS: Record<SnapshotErrorCode, string> = {
 };
 
 const ERROR_FALLBACKS: Partial<Record<SnapshotErrorCode, string>> = {
+  rate_limited:
+    'This site is limiting automated readers right now (HTTP 429). Webmapper stopped instead of retrying. Try again later or open the live page.',
   blocked:
     "This site refused Webmapper's reader or showed a browser check. Webmapper does not try to get around bot checks. Open the live page in your browser instead.",
   site_error:

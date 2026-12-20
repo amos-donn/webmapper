@@ -7,7 +7,7 @@ export const USER_AGENT_TOKEN = 'webmapper';
 
 export interface RobotsResult {
   allowed: boolean;
-  reason?: 'disallowed' | 'unavailable' | 'blocked' | 'unreachable';
+  reason?: 'disallowed' | 'unavailable' | 'blocked' | 'rate_limited' | 'unreachable';
 }
 
 interface RobotsRule {
@@ -109,6 +109,7 @@ type RobotsFetch =
   | { kind: 'ok'; text: string }
   | { kind: 'unavailable' }
   | { kind: 'blocked' }
+  | { kind: 'rate_limited' }
   | { kind: 'unreachable' }
   | { kind: 'none' };
 
@@ -227,11 +228,18 @@ async function fetchRobots(origin: string): Promise<RobotsCacheEntry> {
       value: { kind: 'blocked' },
     });
   }
-  if (response.status === 401 || response.status === 429) {
+  if (response.status === 401) {
     await discardResponse(response);
     return rememberRobots(origin, {
       expires: Date.now() + ROBOTS_CACHE_TTL_MS,
       value: { kind: 'unavailable' },
+    });
+  }
+  if (response.status === 429) {
+    await discardResponse(response);
+    return rememberRobots(origin, {
+      expires: Date.now() + ROBOTS_FAIL_TTL_MS,
+      value: { kind: 'rate_limited' },
     });
   }
   if (response.status >= 500) {
@@ -269,6 +277,7 @@ function robotsResult(entry: RobotsCacheEntry, target: URL): RobotsResult {
   if (entry.value.kind === 'unavailable') return { allowed: false, reason: 'unavailable' };
   if (entry.value.kind === 'unreachable') return { allowed: false, reason: 'unreachable' };
   if (entry.value.kind === 'blocked') return { allowed: false, reason: 'blocked' };
+  if (entry.value.kind === 'rate_limited') return { allowed: false, reason: 'rate_limited' };
   if (entry.value.kind === 'none') return { allowed: true };
   const result = evaluateRobots(entry.value.text, target);
   return result.allowed ? { allowed: true } : { allowed: false, reason: 'disallowed' };

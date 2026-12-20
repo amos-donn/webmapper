@@ -12,6 +12,7 @@ import type {
   PackStage,
 } from '../shared/types';
 import { canonicalUrlKey, siteDomain } from '../shared/url';
+import { isOptionalLazyScript } from '../shared/capture-policy';
 import { isPublicHost } from './host';
 
 const USER_AGENT =
@@ -1185,6 +1186,102 @@ function resolveModuleSpecifier(spec: string, baseUrl: string, importMap?: Map<s
   return resolveImportMapSpecifier(spec, baseUrl, importMap);
 }
 
+function rewriteDynamicImportExpressions(code: string, moduleUrl: string): string {
+  const isIdent = (ch: string) => /[A-Za-z0-9_$]/.test(ch);
+  const out: string[] = [];
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < code.length) {
+        if (code[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (code[j] === quote) {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      out.push(code.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+      let j = i + 2;
+      while (j < code.length && code[j] !== '\n') j += 1;
+      out.push(code.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      let j = i + 2;
+      while (j < code.length && !(code[j] === '*' && code[j + 1] === '/')) j += 1;
+      j = Math.min(code.length, j + 2);
+      out.push(code.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (ch === 'i' && code.startsWith('import', i)) {
+      const prev = i > 0 ? code[i - 1] : '';
+      let j = i + 6;
+      while (j < code.length && /\s/.test(code[j])) j += 1;
+      if ((!prev || (!isIdent(prev) && prev !== '.' && prev !== '$')) && code[j] === '(') {
+        let depth = 0;
+        let quote = '';
+        let k = j;
+        for (; k < code.length; k += 1) {
+          const c = code[k];
+          if (quote) {
+            if (c === '\\') {
+              k += 1;
+              continue;
+            }
+            if (c === quote) quote = '';
+            continue;
+          }
+          if (c === '"' || c === "'" || c === '`') {
+            quote = c;
+            continue;
+          }
+          if (c === '/' && code[k + 1] === '/') {
+            while (k < code.length && code[k] !== '\n') k += 1;
+            continue;
+          }
+          if (c === '/' && code[k + 1] === '*') {
+            k += 2;
+            while (k < code.length && !(code[k] === '*' && code[k + 1] === '/')) k += 1;
+            k += 1;
+            continue;
+          }
+          if (c === '(') depth += 1;
+          else if (c === ')') {
+            depth -= 1;
+            if (depth === 0) break;
+          }
+        }
+        if (k < code.length) {
+          const arg = code.slice(j + 1, k).trim();
+          const simpleLiteral =
+            /^(['"])(?:[^'"\\]|\\.)*\1$/.test(arg) ||
+            (/^`(?:[^`\\]|\\.)*`$/.test(arg) && !arg.includes('${'));
+          if (arg && !simpleLiteral) {
+            out.push(`window.__wmImport((${arg}), ${JSON.stringify(moduleUrl)})`);
+            i = k + 1;
+            continue;
+          }
+        }
+      }
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join('');
+}
+
 function rewriteModuleSpecifiers(code: string, moduleUrl: string, importMap?: Map<string, string>): string {
   const preloadHelper = rewriteVitePreloadHelper(code);
   if (preloadHelper) return preloadHelper;
@@ -1228,6 +1325,11 @@ function rewriteModuleSpecifiers(code: string, moduleUrl: string, importMap?: Ma
       return `${pre}${quote}${next}${quote}${post}`;
     },
   );
+  // Native import() resolves relative to the data: URL module base, which has
+  // no path. Dynamic webpack chunk imports such as import("./" + p.u(e)) must
+  // resolve against the original module URL and then go through the capture
+  // helper, which can serve packed or on-demand chunks as data: modules.
+  out = rewriteDynamicImportExpressions(out, moduleUrl);
   // Data-URL modules have a non-hierarchical base, so import.meta.resolve()
   // fails for root-relative paths such as Vite's preload chunks. Resolve them
   // against the original page URL through the runtime shim instead.
@@ -1315,6 +1417,12 @@ function buildImportMap(ctx: PackContext): string {
   for (const [url, entry] of ctx.moduleSources) {
     const transformed = entry.transformed ?? entry.code;
     imports[url] = encodeInlineJsDataUrl(transformed);
+  }
+  // Keep the page's bare specifier names (react-dom, scheduler, ...) so
+  // dynamically captured chunks can import the packed module copies.
+  for (const [spec, resolved] of ctx.importMap) {
+    if (Object.prototype.hasOwnProperty.call(imports, spec)) continue;
+    if (Object.prototype.hasOwnProperty.call(imports, resolved)) imports[spec] = imports[resolved];
   }
   return `<script type="importmap">${escapeJsonForScript({ imports })}</script>`;
 }
@@ -1708,6 +1816,10 @@ function requestCapture(raw, kind, method){
   if(captureCount>=MAX_CAPTURES) return Promise.resolve(null);
   captureCount+=1;
   var resolvedKind=kind||guessKindFromUrl(u);
+  if(resolvedKind==='js' && u.indexOf('youtube.com/s/_/ytmainappweb/_/js/')>=0){
+    var wmYtM=u.match(new RegExp('/m=([^/]+)'));
+    if(wmYtM){ var wmYtMods=wmYtM[1].split(','); if(wmYtMods.indexOf('late')>=0 || wmYtMods.indexOf('app')>=0) return Promise.resolve(null); }
+  }
   var promise=new Promise(function(resolve){
     var id=++captureSeq;
     var timer=setTimeout(function(){
@@ -2856,6 +2968,27 @@ function resolveSpecifier(raw){
   try{return new URL(s,PAGE_URL).href;}catch(e){return raw;}
 }
 window.__wmResolveSpecifier=resolveSpecifier;
+window.__wmImport=function(raw,base){
+  var spec=String(raw==null?'':raw);
+  var target=spec;
+  try{ target=new URL(spec, base || PAGE_URL).href; }catch(e){}
+  try{
+    var mapEl=document.querySelector('script[type="importmap"]');
+    if(mapEl){
+      var imports=(JSON.parse(mapEl.textContent||'{}').imports)||{};
+      if(Object.prototype.hasOwnProperty.call(imports,target) && typeof imports[target]==='string'){
+        return import(imports[target]);
+      }
+    }
+  }catch(e){}
+  if(WM_SCRIPTS[target]) return import(WM_SCRIPTS[target]);
+  if(!WM_ADVANCED) return Promise.reject(new Error('Loading chunk failed: '+target));
+  return requestCapture(target,'js','GET').then(function(res){
+    var data=res?(res.dataUrl||WM_SCRIPTS[target]):WM_SCRIPTS[target];
+    if(!data) throw new Error('Loading chunk failed: '+target);
+    return import(data);
+  });
+};
 window.__wmLoadPackedStyle=function(dep){
   return new Promise(function(resolve){
     try{
@@ -6101,6 +6234,9 @@ export async function fetchPendingAssets(
     const resolved = resolveHttp(rawUrl, pageUrl);
     if (!resolved) return { url: rawUrl, error: 'invalid' };
     if (isTrackerUrl(resolved)) return { url: rawUrl, error: 'tracker' };
+    if ((/^(?:js|script)$/i.test(item.kind ?? '') || /\.m?js(?:[?#]|$)/i.test(resolved)) && isOptionalLazyScript(resolved)) {
+      return { url: rawUrl, error: 'optional' };
+    }
     const isLargeAsset =
       MEDIA_EXT_RE.test(resolved) ||
       /\.m?js(?:[?#]|$)/i.test(resolved) ||

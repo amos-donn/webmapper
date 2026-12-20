@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { PackMode, PackProgress, PackStage, PageSnapshot, SnapshotErrorCode } from '../../shared/types';
+import { isOptionalLazyScript } from '../../shared/capture-policy';
 import { formatNumber, hostOf, normalizeInputUrl } from '../../shared/url';
 import { frameShellUrl, injectCapturedResources, requestFramePack, requestSnapshot } from '../lib/snapshot';
 import { workerFetch } from '../lib/worker';
@@ -324,6 +325,8 @@ function errorHeading(code: SnapshotErrorCode): string {
   switch (code) {
     case 'blocked':
       return 'This site blocked the reader';
+    case 'rate_limited':
+      return 'This site is limiting automated readers (HTTP 429)';
     case 'site_error':
       return 'This site returned an error page';
     case 'robots':
@@ -1048,6 +1051,9 @@ export function InteractView({
 
   const captureRuntimeFile = useCallback(
     async (pageUrl: string, assetUrl: string, kind: string): Promise<string | null> => {
+      if ((kind === 'js' || kind === 'worker' || /\.m?js(?:[?#]|$)/i.test(assetUrl)) && isOptionalLazyScript(assetUrl)) {
+        return null;
+      }
       const existing = capturedMapRef.current.get(pageUrl)?.assets[assetUrl];
       if (existing) return existing;
       const key = `${pageUrl}|${assetUrl}`;
@@ -1412,6 +1418,11 @@ export function InteractView({
             let entryIndex = 0;
             while (entryIndex < entries.length) {
               const [entryUrl, entryKind] = entries[entryIndex];
+              if (isOptionalLazyScript(entryUrl)) {
+                missingTriedRef.current.add(entryUrl);
+                entryIndex += 1;
+                continue;
+              }
               const isMedia = entryKind === 'media' || /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(entryUrl);
               const size = isMedia ? 1 : 16;
               batches.push(entries.slice(entryIndex, entryIndex + size));

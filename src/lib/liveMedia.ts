@@ -30,6 +30,55 @@ export interface WsRelayPayload {
 // page on the same origin gets its open call answered by the existing session
 // instead of dialing a new upstream socket.
 const wsRelaySessions = new Map<string, string>();
+const wsRelayLastUsed = new Map<string, number>();
+const wsRelayKeepalive = new Map<string, number>();
+const WS_KEEPALIVE_MS = 6_000;
+const WS_KEEPALIVE_GRACE_MS = 45_000;
+
+function stopWsKeepalive(sessionKey: string): void {
+  const timer = wsRelayKeepalive.get(sessionKey);
+  if (timer !== undefined) {
+    window.clearInterval(timer);
+    wsRelayKeepalive.delete(sessionKey);
+  }
+}
+
+function ensureWsKeepalive(sessionKey: string, rawUrl: string, origin: string): void {
+  if (wsRelayKeepalive.has(sessionKey)) return;
+  const timer = window.setInterval(() => {
+    const lastUsed = wsRelayLastUsed.get(sessionKey) ?? 0;
+    const sessionId = wsRelaySessions.get(sessionKey);
+    if (!sessionId || Date.now() - lastUsed > WS_KEEPALIVE_GRACE_MS) {
+      stopWsKeepalive(sessionKey);
+      if (!sessionId) wsRelaySessions.delete(sessionKey);
+      return;
+    }
+    void workerFetch('/api/ws', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ url: rawUrl, origin, sessionId, waitMs: 60 }),
+    })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return (await response.json()) as WsRelayPayload;
+      })
+      .then((payload) => {
+        if (!payload) return;
+        if (payload.ok && payload.sessionId && !payload.closed) {
+          wsRelaySessions.set(sessionKey, payload.sessionId);
+        } else if (!payload.ok || payload.closed) {
+          wsRelaySessions.delete(sessionKey);
+          stopWsKeepalive(sessionKey);
+        }
+      })
+      .catch(() => {
+        wsRelaySessions.delete(sessionKey);
+        stopWsKeepalive(sessionKey);
+      });
+  }, WS_KEEPALIVE_MS);
+  wsRelayKeepalive.set(sessionKey, timer);
+}
 
 export async function relayWebSocketRequest(
   rawUrl: string,
@@ -39,6 +88,7 @@ export async function relayWebSocketRequest(
   binary?: boolean,
 ): Promise<WsRelayPayload | null> {
   const sessionKey = `${origin}|${rawUrl}`;
+  wsRelayLastUsed.set(sessionKey, Date.now());
   try {
     const response = await workerFetch('/api/ws', {
       method: 'POST',
@@ -57,11 +107,15 @@ export async function relayWebSocketRequest(
     const payload = (await response.json()) as WsRelayPayload;
     if (payload && payload.ok && payload.sessionId && !payload.closed) {
       wsRelaySessions.set(sessionKey, payload.sessionId);
-    } else if (payload && !payload.ok) {
+      ensureWsKeepalive(sessionKey, rawUrl, origin);
+    } else if (payload && (!payload.ok || payload.closed)) {
       wsRelaySessions.delete(sessionKey);
+      stopWsKeepalive(sessionKey);
     }
     return payload;
   } catch {
+    wsRelaySessions.delete(sessionKey);
+    stopWsKeepalive(sessionKey);
     return null;
   }
 }

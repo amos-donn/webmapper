@@ -49,6 +49,7 @@ interface WsSession {
   messages: WsRelayMessage[];
   waiters: Set<() => void>;
   lastUsed: number;
+  keepalive?: ReturnType<typeof setInterval>;
 }
 
 const globalStore = globalThis as unknown as { __wmWsSessions?: Map<string, WsSession> };
@@ -113,6 +114,10 @@ function wakeSession(session: WsSession): void {
 function closeSession(session: WsSession): void {
   if (session.closed) return;
   session.closed = true;
+  if (session.keepalive) {
+    clearInterval(session.keepalive);
+    session.keepalive = undefined;
+  }
   if (sessions.get(session.id) === session) sessions.delete(session.id);
   try {
     session.socket.destroy();
@@ -139,6 +144,7 @@ function pruneSessions(): void {
 }
 
 function dispatchMessage(session: WsSession, message: WsRelayMessage): void {
+  session.lastUsed = Date.now();
   session.messages.push(message);
   if (session.messages.length > MAX_INBOX) session.messages.splice(0, session.messages.length - MAX_INBOX);
   if (session.messages.length >= MAX_MESSAGES) wakeSession(session);
@@ -320,6 +326,21 @@ function openSession(
         if (timer !== undefined) clearTimeout(timer);
         session.lastUsed = Date.now();
         sessions.set(id, session);
+        // Keep the upstream WebSocket warm while this serverless instance
+        // stays alive, so a page opened later on the same instance can reuse it.
+        session.keepalive = setInterval(() => {
+          if (session.closed) return;
+          if (Date.now() - session.lastUsed > SESSION_IDLE_MS) {
+            closeSession(session);
+            return;
+          }
+          try {
+            session.socket.write(encodeClientFrame(9, Buffer.alloc(0)));
+          } catch {
+            closeSession(session);
+          }
+        }, 10_000);
+        session.keepalive.unref?.();
         resolve({ session });
         if (session.frameBuffer.length > 0) handleFrames(session);
         return;

@@ -284,6 +284,12 @@ export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Pro
           status: 403,
         });
       }
+      if (robots.reason === 'rate_limited') {
+        return fail('rate_limited', blockedMessage(429), requestedUrl, {
+          finalUrl: currentHref,
+          status: 429,
+        });
+      }
       if (robots.reason === 'unreachable') {
         return fail(
           'network',
@@ -391,7 +397,11 @@ export async function mapPage(rawUrl: string, options: MapPageOptions = {}): Pro
     const status = response.status;
     const known = { finalUrl: canonicalUrlKey(current.href), status };
 
-    if (status === 401 || status === 403 || status === 407 || status === 419 || status === 429 || status === 451 || status === 503) {
+    if (status === 429) {
+      await discardResponse(response);
+      return fail('rate_limited', blockedMessage(status), requestedUrl, known);
+    }
+    if (status === 401 || status === 403 || status === 407 || status === 419 || status === 451 || status === 503) {
       await discardResponse(response);
       return fail('blocked', blockedMessage(status), requestedUrl, known);
     }

@@ -78,6 +78,31 @@ const TARGETS = [
     label: 'Online store product page (Amazon)',
     url: 'https://www.amazon.com/dp/B07XJ8C8F5',
   },
+  {
+    name: 'news-bbc',
+    label: 'BBC News home page',
+    url: 'https://www.bbc.com/news',
+  },
+  {
+    name: 'shop-amazon-search',
+    label: 'Amazon mechanical keyboard search results',
+    url: 'https://www.amazon.com/s?k=mechanical+keyboard',
+  },
+  {
+    name: 'gov-usagov',
+    label: 'USA.gov passport information page',
+    url: 'https://www.usa.gov/passport',
+  },
+  {
+    name: 'docs-mdn-fetch',
+    label: 'MDN Fetch API reference',
+    url: 'https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API',
+  },
+  {
+    name: 'app-windy',
+    label: 'Windy weather map app',
+    url: 'https://www.windy.com/',
+  },
 ];
 
 const GAME_TARGETS = [

@@ -734,9 +734,12 @@ export async function requestSnapshot(
         }
       }
 
-      // A server-side block can sometimes be avoided by letting the browser
-      // fetch the page itself when CORS allows it.
-      if (!source && (!lastFailure || lastFailure.code === 'blocked')) {
+      // A server-side refusal or rate limit is final. Only retry through the
+      // browser for transport failures, never to get around a block.
+      if (
+        !source &&
+        (!lastFailure || lastFailure.code === 'network' || lastFailure.code === 'timeout')
+      ) {
         const browserCopy = await fetchPageInBrowser(key);
         if (browserCopy) {
           source = {

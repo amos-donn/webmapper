@@ -150,6 +150,7 @@ export type ApiErrorCode =
   | 'robots'
   | 'redirects'
   | 'blocked'
+  | 'rate_limited'
   | 'site_error'
   | 'not_found'
   | 'http_error'
