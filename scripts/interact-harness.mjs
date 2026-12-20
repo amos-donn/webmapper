@@ -68,12 +68,12 @@ const GAME_TARGETS = [
   },
   {
     name: 'game-opengame',
-    label: 'OpenGame: Clouds of Oraya',
-    url: 'https://opengame.io/@opus/clouds-of-oraya?play=1',
+    label: 'OpenGame: Shadewalk',
+    url: 'https://opengame.io/g/bgwqbjpu4r',
     game: {
       keys: ['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'w', 'a', 's', 'd'],
       clicks: 4,
-      titleRe: /Clouds of Oraya/i,
+      titleRe: /Shadewalk/i,
     },
   },
   {

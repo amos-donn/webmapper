@@ -3060,7 +3060,40 @@ function hookAssetProp(proto,name,rewrite){
     Object.defineProperty(proto,name,{configurable:true,enumerable:desc.enumerable,get:desc.get,set:function(value){try{return desc.set.call(this,rewrite(value,this));}catch(e){return desc.set.call(this,value);}}});
   }catch(e){}
 }
-hookAssetProp(window.HTMLImageElement&&HTMLImageElement.prototype,'src',assetUrl);
+var wmPendingImgs=[];
+try{
+  var wmImgProto=window.HTMLImageElement&&HTMLImageElement.prototype;
+  var wmImgSrcDesc=wmImgProto?Object.getOwnPropertyDescriptor(wmImgProto,'src'):null;
+  if(wmImgSrcDesc&&wmImgSrcDesc.set&&wmImgSrcDesc.get){
+    Object.defineProperty(wmImgProto,'src',{configurable:true,enumerable:wmImgSrcDesc.enumerable,get:wmImgSrcDesc.get,set:function(value){
+      var raw=String(value==null?'':value);
+      if(/^https?:/i.test(raw)){
+        var mapped=assetUrl(raw);
+        if(mapped===raw){
+          try{
+            var u=absoluteUrl(raw)||raw;
+            if(this.__wmPendingSrc!==u){
+              this.__wmPendingSrc=u; this.__wmPendingRaw=raw;
+              if(wmPendingImgs.length<120) wmPendingImgs.push(this);
+              var imgEl=this;
+              setTimeout(function(){
+                try{
+                  if(imgEl.__wmPendingSrc===u){
+                    imgEl.__wmPendingSrc='';
+                    wmImgSrcDesc.set.call(imgEl,imgEl.__wmPendingRaw||raw);
+                  }
+                }catch(e){}
+              },9000);
+            }
+          }catch(e){}
+          return;
+        }
+        return wmImgSrcDesc.set.call(this,mapped);
+      }
+      return wmImgSrcDesc.set.call(this,value);
+    }});
+  }
+}catch(e){}
 hookAssetProp(window.HTMLImageElement&&HTMLImageElement.prototype,'srcset',rewriteSrcset);
 hookAssetProp(window.HTMLSourceElement&&HTMLSourceElement.prototype,'src',assetUrl);
 hookAssetProp(window.HTMLSourceElement&&HTMLSourceElement.prototype,'srcset',rewriteSrcset);
@@ -3714,6 +3747,20 @@ window.addEventListener('message',function(ev){
     if(changed){
       rebuildResourceIndexes(); rewriteAssetTree(document);
       for(var mi=0;mi<wmMediaEls.length;mi++){ try{ rewriteAssetTree(wmMediaEls[mi]); }catch(e){} }
+      try{
+        for(var pi=0;pi<wmPendingImgs.length;pi++){
+          var pimg=wmPendingImgs[pi];
+          if(!pimg||!pimg.__wmPendingSrc) continue;
+          var pu=pimg.__wmPendingSrc;
+          if(Object.prototype.hasOwnProperty.call(WM_ASSETS,pu) || pathAssetIndex[(function(){try{var pp=new URL(pu);return pp.pathname+pp.search;}catch(e){return '';}})()]){
+            var pmapped=assetUrl(pu);
+            if(pmapped!==pu&&pmapped!==pimg.__wmPendingRaw){
+              pimg.__wmPendingSrc='';
+              try{ if(wmImgSrcDesc&&wmImgSrcDesc.set) wmImgSrcDesc.set.call(pimg,pmapped); else pimg.src=pmapped; }catch(e){}
+            }
+          }
+        }
+      }catch(e){}
     }
   }catch(e){}
   wmBroadcastHostMessage({source:'webmapper-host',type:'provide-assets',assets:d.assets});
