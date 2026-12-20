@@ -104,7 +104,8 @@ const GAME_TARGETS = [
       keys: ['ArrowUp', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowUp'],
       clicks: 2,
       titleRe: /Browser Racer/i,
-      startDelayMs: 2500,
+      startDelayMs: 5000,
+      waitForStartMs: 18000,
     },
   },
   {
@@ -769,6 +770,8 @@ async function runGameCheck(page, target, outDir, jsErrors) {
   let states = await collectGameStates(page);
   let chosen = chooseGameState(states, game);
   let startCtl = null;
+  const waitForStartMs = Number(game.waitForStartMs) || 0;
+  const startWaitBegin = Date.now();
   for (let wait = 0; wait < 32; wait += 1) {
     states = await collectGameStates(page);
     chosen = chooseGameState(states, game);
@@ -777,7 +780,8 @@ async function runGameCheck(page, target, outDir, jsErrors) {
     const loading = /^\s*(loading|opening)\b/i.test(txt) || /\bloading the game\b/i.test(txt);
     const hasBigCanvas = Boolean(chosen && (chosen.canvases || []).some((c) => c.visible && c.cssWidth >= 120 && c.cssHeight >= 120));
     if (startCtl) break;
-    if (!loading && (hasBigCanvas || txt.length > 40)) break;
+    const stillWaitingForMenu = waitForStartMs > 0 && Date.now() - startWaitBegin < waitForStartMs;
+    if (!loading && (hasBigCanvas || txt.length > 40) && !stillWaitingForMenu) break;
     if (errorPatternTest(txt)) break;
     await page.waitForTimeout(700);
   }

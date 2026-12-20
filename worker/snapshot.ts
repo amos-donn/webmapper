@@ -756,12 +756,17 @@ function looksLikeTrackerScript(code: string): boolean {
   // state. They can mention analytics domains in their config, so do not drop
   // them just because a tracker domain appears in the text.
   if (code.trim().length > 40_000) return false;
+  // Strip comments first: page scripts often explain ad setup in comments
+  // (Marble Maze does). Dropping those scripts removes their page handlers.
+  const live = code
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
   return (
-    TRACKER_RE.test(code) ||
-    /\bgtag\s*\(\s*['"]config['"]/.test(code) ||
-    /\bfbq\s*\(\s*['"](?:init|track)/.test(code) ||
-    /\b_hsq\.push\b/.test(code) ||
-    /\badsbygoogle\b/.test(code)
+    TRACKER_RE.test(live) ||
+    /\bgtag\s*\(\s*['"]config['"]/.test(live) ||
+    /\bfbq\s*\(\s*['"](?:init|track)/.test(live) ||
+    /\b_hsq\.push\b/.test(live) ||
+    /\badsbygoogle\b/.test(live)
   );
 }
 
@@ -2855,6 +2860,7 @@ function assetUrl(raw){
   if(Object.prototype.hasOwnProperty.call(WM_ASSETS,u)) return resolvePendingValue(WM_ASSETS[u]);
   try{var p=new URL(u); var k=p.pathname+p.search; if(pathAssetIndex[k]) return resolvePendingValue(WM_ASSETS[pathAssetIndex[k]]);}catch(e){}
   if(u && /^https?:/i.test(u) && /\.css(?:[?#]|$)/i.test(u)){ reportMissingAsset(u); return 'data:text/css,'; }
+  if(u && /^https?:/i.test(u) && u.indexOf('/_next/image?')>=0){ reportMissingAsset(u); return 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'; }
   if(u && /^https?:/i.test(u) && /\.(?:png|jpe?g|webp|gif|svg|avif|ico|bmp|woff2?|ttf|otf|mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(u)) reportMissingAsset(u);
   return raw;
 }
@@ -2874,10 +2880,12 @@ function scriptUrl(raw,el){
   }
   if(typeof raw!=='string') return raw;
   var s=raw.trim();
+  if(/\.netlify\/scripts\/hud(?:[?#]|$)/i.test(s)) return 'data:text/javascript,';
   if(s.indexOf('data:,wm-pending-')===0) s=s.slice(6);
   if(!s||/^(?:data:|blob:|about:|javascript:)/i.test(s)) return raw;
   if(s.indexOf('wm-pending-')===0) return resolvePendingValue(s);
   var u=absoluteUrl(s);
+  if(u && /\.netlify\/scripts\/hud(?:[?#]|$)/i.test(u)) return 'data:text/javascript,';
   if(u && Object.prototype.hasOwnProperty.call(WM_SCRIPTS,u)) return resolvePendingValue(WM_SCRIPTS[u]);
   if(u && Object.prototype.hasOwnProperty.call(WM_ASSETS,u)) return resolvePendingValue(WM_ASSETS[u]);
   if(u){
@@ -6171,6 +6179,11 @@ export async function packFrameSnapshot(
           'Accept-Language': 'en-US,en;q=0.9',
           'Cache-Control': 'no-cache',
           Referer: pageUrl,
+          'Sec-Fetch-Dest': 'iframe',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Site': 'cross-site',
+          'Sec-Fetch-User': '?1',
+          'Upgrade-Insecure-Requests': '1',
         },
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
