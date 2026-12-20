@@ -113,6 +113,31 @@ const TARGETS = [
     label: 'Last.fm music app home page',
     url: 'https://www.last.fm/',
   },
+  {
+    name: 'uni-harvard',
+    label: 'Harvard University home page',
+    url: 'https://www.harvard.edu/',
+  },
+  {
+    name: 'video-vimeo',
+    label: 'Vimeo video page',
+    url: 'https://vimeo.com/76979871',
+  },
+  {
+    name: 'travel-kayak',
+    label: 'Kayak flight search page',
+    url: 'https://www.kayak.com/flights',
+  },
+  {
+    name: 'forum-hn-many',
+    label: 'Hacker News thread with many posts',
+    url: 'https://news.ycombinator.com/item?id=50961166',
+  },
+  {
+    name: 'spa-reactrouter',
+    label: 'React Router SPA docs with client routing',
+    url: 'https://reactrouter.com/',
+  },
 ];
 
 const GAME_TARGETS = [

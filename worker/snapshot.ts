@@ -1282,9 +1282,43 @@ function rewriteDynamicImportExpressions(code: string, moduleUrl: string): strin
   return out.join('');
 }
 
+/**
+ * Packed pages run inside a cross-origin player iframe. Some site scripts
+ * assume they are the top frame and read top.document or top.location; those
+ * reads throw SecurityError and break the page's own startup. Keep the reads
+ * inside a safe fallback to the current document/location so the packed page
+ * does not touch frame internals it cannot read, while keeping top !== self
+ * intact for sites that check their own embed policy.
+ */
+export function guardCrossOriginFrameAccess(code: string): string {
+  if (!code) return code;
+  if (!/\.(?:top|parent)\.(?:document|location)\b/.test(code) && !/location\.search\s*:\s*[A-Za-z_$]/.test(code)) {
+    return code;
+  }
+  let out = code;
+  // BBC's dotcom bootstrap reads top.location.search when it thinks it is
+  // embedded. The fallback is its own current location search value.
+  out = out.replace(
+    /\{\s*top\s*:\s*([A-Za-z_$][\w$]*)\s*,\s*self\s*:\s*([A-Za-z_$][\w$]*)\s*\}\s*=\s*window\s*,\s*([A-Za-z_$][\w$]*)\s*=\s*\1\s*!==\s*\2\s*\?\s*\1\.location\.search\s*:\s*([A-Za-z_$][\w$]*)/g,
+    (_full, topVar: string, selfVar: string, resultVar: string, fallback: string) =>
+      `{top:${topVar},self:${selfVar}}=window,${resultVar}=${fallback}`,
+  );
+  out = out.replace(
+    /\b([A-Za-z_$][\w$]*)\.(top|parent)\.document\b/g,
+    (_full, owner: string, side: string) =>
+      `(function(){try{return ${owner}.${side}.document}catch(_wmFrameRead){return document}})()`,
+  );
+  out = out.replace(
+    /\b([A-Za-z_$][\w$]*)\.(top|parent)\.location\b/g,
+    (_full, owner: string, side: string) =>
+      `(function(){try{var _wmL=${owner}.${side}.location;if(_wmL.href)return _wmL}catch(_wmFrameRead){}return location})()`,
+  );
+  return out;
+}
+
 function rewriteModuleSpecifiers(code: string, moduleUrl: string, importMap?: Map<string, string>): string {
   const preloadHelper = rewriteVitePreloadHelper(code);
-  if (preloadHelper) return preloadHelper;
+  if (preloadHelper) return guardCrossOriginFrameAccess(preloadHelper);
   const rewriteSpec = (spec: string): string => {
     if (/^(?:\.{0,2}\/|https?:\/\/)/i.test(spec)) {
       const resolved = spec.startsWith('//')
@@ -1337,7 +1371,7 @@ function rewriteModuleSpecifiers(code: string, moduleUrl: string, importMap?: Ma
   // Keep the original module address so new URL('./worker.js', import.meta.url)
   // still resolves the packed worker instead of throwing on the data: URL.
   out = out.split('import.meta.url').join(JSON.stringify(moduleUrl));
-  return out;
+  return guardCrossOriginFrameAccess(out);
 }
 
 async function collectModule(ctx: PackContext, url: string, depth: number, staticGraph = true): Promise<boolean> {
@@ -1651,6 +1685,16 @@ var WM_WORKERS=${workersJson};
 var WM_INLINED_SCRIPTS=${inlinedScriptsJson};
 var WM_INLINED_PATH={}, WM_INLINED_NAME={};
 (function(){ try{ for(var i=0;i<WM_INLINED_SCRIPTS.length;i++){ var u=WM_INLINED_SCRIPTS[i]; var pu=new URL(u); WM_INLINED_PATH[pu.pathname+pu.search]=u; var bn=decodeURIComponent(pu.pathname.split('/').pop()||''); if(bn) WM_INLINED_NAME[bn]=u; } }catch(e){} })();
+var wmEmbedRefusalSent=false;
+function wmReportEmbedRefusal(message){
+  if(wmEmbedRefusalSent) return;
+  var text=String(message||'');
+  if(!/unlegal embed|refused to display .* in a frame|x-frame-options|frame-ancestors/i.test(text)) return;
+  wmEmbedRefusalSent=true;
+  try{parent.postMessage({source:'webmapper-snapshot-frame',type:'site-error',code:'blocked',heading:'This site does not allow embedding',message:'This site refuses to run inside another page frame ('+text.slice(0,140)+'). Webmapper stopped the offline player and did not try to get around the site rule. Open the live page to use it.',url:String(PAGE_URL||location.href)},'*');}catch(e){}
+}
+try{window.addEventListener('error',function(ev){var msg=(ev&&ev.error&&ev.error.message)||(ev&&ev.message)||'';wmReportEmbedRefusal(msg);});}catch(e){}
+try{window.addEventListener('unhandledrejection',function(ev){var reason=ev&&ev.reason;var msg=(reason&&reason.message)||String(reason||'');wmReportEmbedRefusal(msg);});}catch(e){}
 var WM_PENDING=(window.__wmPending&&typeof window.__wmPending==='object')?window.__wmPending:{};
 var WM_PENDING_CSS={};
 function wmStripEmptyFontFaces(){
@@ -3205,6 +3249,7 @@ function rewriteAssetAttr(tag,attr,value){
   return value;
 }
 var origSetAttribute=Element.prototype.setAttribute;
+var origGetAttribute=Element.prototype.getAttribute;
 var origRemoveAttribute=Element.prototype.removeAttribute;
 Element.prototype.setAttribute=function(name,value){
   try{
@@ -3648,7 +3693,10 @@ function rewriteAssetTree(root){
     }
     var wmAttrChanged=false;
     ['src','srcset','poster'].forEach(function(attr){
-      var raw=el.getAttribute(attr);
+      // Inline packed scripts keep their original URL in data-wm-orig-src.
+      // Reading through the runtime getAttribute shim would return that URL
+      // and rewrite the script to an empty data: src, which stops it running.
+      var raw=(tag==='script'&&attr==='src')?origGetAttribute.call(el,attr):el.getAttribute(attr);
       var savedMedia=attr==='src'?String(el.__wmMediaSrcRaw||el.getAttribute('data-wm-media-src')||''):'';
       if(savedMedia && (!raw || raw==='data:,')) raw=savedMedia;
       if(raw==null) return;
@@ -4800,6 +4848,7 @@ async function packHtml(
           const fakeCurrent = `window.__wmCurrentScriptEl(${JSON.stringify(scriptUrl)},${JSON.stringify(scriptAttr)})`;
           inlineCode = inlineCode.replace(/document\s*(?:\?\.|\.)\s*currentScript\b/g, fakeCurrent);
         }
+        inlineCode = guardCrossOriginFrameAccess(inlineCode);
         const wasDeferred = script.hasAttribute('defer') || script.hasAttribute('async');
         // Some loaders (YouTube's base-js module manager) read script.src
         // after load to find their own base URL. Keep the original address in
@@ -4850,6 +4899,8 @@ async function packHtml(
       ctx.stats.inlineScripts += 1;
       scanRuntimeCandidates(code, baseUrl.href, ctx, runtimeCandidates);
       scriptSources.push({ code, base: baseUrl.href });
+      const guardedInline = guardCrossOriginFrameAccess(code);
+      if (guardedInline !== code) script.set_content(escapeScriptText(guardedInline));
     }
   }
 
@@ -6331,7 +6382,19 @@ export async function fetchPendingAssets(
     if (buffer.byteLength > mediaLimit) return { url: rawUrl, error: 'too-large' };
     const headerMime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     const mime = headerMime && headerMime !== 'application/octet-stream' ? headerMime : extensionMime(resolved) || 'application/octet-stream';
-    const dataUrl = `data:${mime};base64,${toBase64(new Uint8Array(buffer))}`;
+    let dataUrl = `data:${mime};base64,${toBase64(new Uint8Array(buffer))}`;
+    const isScriptKind = kind === 'js' || /^(?:js|worker|script)$/i.test(rawHint) || /javascript|ecmascript/i.test(mime);
+    if (isScriptKind && buffer.byteLength <= 4_000_000) {
+      try {
+        const text = new TextDecoder().decode(new Uint8Array(buffer));
+        const guarded = guardCrossOriginFrameAccess(text);
+        if (guarded !== text) {
+          dataUrl = `data:${mime || 'text/javascript'};base64,${toBase64(new TextEncoder().encode(guarded))}`;
+        }
+      } catch {
+        // Keep the original data URL if the script cannot be decoded as text.
+      }
+    }
     // Cache only small files, and keep the whole cache under a tight memory
     // budget. A big map of data URLs stayed in the Worker isolate and made
     // later pack calls fail with the Cloudflare 1102 memory error.
