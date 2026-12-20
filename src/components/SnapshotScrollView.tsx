@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { PageSnapshot } from '../../shared/types';
 import { frameShellUrl, injectCapturedResources, requestFramePack } from '../lib/snapshot';
 import { workerFetch } from '../lib/worker';
-import { fetchLiveMedia, type LiveMediaPayload } from '../lib/liveMedia';
+import {
+  fetchLiveMedia,
+  relayWebSocketRequest,
+  startLiveEventStream,
+  stopLiveEventStream,
+  type LiveMediaPayload,
+} from '../lib/liveMedia';
 import type { CapturedResources } from '../lib/snapshot';
 import { FULL_PAGE_FRAME_SOURCE, withSnapshotScrollBridge } from '../lib/scrollHtml';
 import { Spinner } from './Icons';
@@ -265,6 +271,65 @@ export function SnapshotScrollView({
         return;
       }
 
+      if (data.type === 'ws-request') {
+        const id = typeof data.id === 'number' || typeof data.id === 'string' ? data.id : 0;
+        const rawUrl = typeof data.url === 'string' ? data.url : '';
+        const reply = (payload: Record<string, unknown>) => {
+          try {
+            frame.contentWindow?.postMessage(
+              { source: 'webmapper-host', type: 'ws-result', id, ...payload },
+              '*',
+            );
+          } catch {
+            // The runtime timeout handles a closed frame.
+          }
+        };
+        if (!id || !rawUrl || snapshot.packMode !== 'advanced' || !/^wss?:/i.test(rawUrl)) {
+          reply({ ok: false });
+          return;
+        }
+        let origin = '';
+        try {
+          origin = new URL(snapshot.url).origin;
+        } catch {
+          // Keep the empty origin.
+        }
+        const message = typeof data.message === 'string' ? data.message : undefined;
+        const messageBase64 = typeof data.messageBase64 === 'string' ? data.messageBase64 : undefined;
+        if ((message && message.length > 200_000) || (messageBase64 && messageBase64.length > 1_400_000)) {
+          reply({ ok: false });
+          return;
+        }
+        void relayWebSocketRequest(rawUrl, origin, message, messageBase64, data.binary === true).then((result) => {
+          reply(result ? { ...result } : { ok: false });
+        });
+        return;
+      }
+      if (data.type === 'event-source') {
+        const id = typeof data.id === 'number' || typeof data.id === 'string' ? data.id : 0;
+        const rawUrl = typeof data.url === 'string' ? data.url : '';
+        const reply = (payload: Record<string, unknown>) => {
+          try {
+            frame.contentWindow?.postMessage(
+              { source: 'webmapper-host', id, ...payload },
+              '*',
+            );
+          } catch {
+            // The stream helper ignores a closed frame.
+          }
+        };
+        if (!id || !rawUrl || snapshot.packMode !== 'advanced' || !/^https?:/i.test(rawUrl)) {
+          reply({ type: 'event-source-error' });
+          return;
+        }
+        startLiveEventStream(String(id), snapshot.url, rawUrl, reply);
+        return;
+      }
+      if (data.type === 'event-source-close') {
+        if (data.id !== undefined) stopLiveEventStream(String(data.id));
+        return;
+      }
+
       if (data.type === 'live-request') {
         // Scripts that build extra page sections call live API endpoints. Use
         // the same Worker path as Interact so Map shows the same content.
@@ -285,7 +350,7 @@ export function SnapshotScrollView({
           !id ||
           !rawUrl ||
           snapshot.packMode !== 'advanced' ||
-          !['GET', 'HEAD', 'POST'].includes(method)
+          !['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
         ) {
           reply({ ok: false });
           return;

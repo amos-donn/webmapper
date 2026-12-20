@@ -12,6 +12,173 @@ type ProgressListener = (progress: PackProgress) => void;
 let installed = false;
 let activeCookies = '';
 
+interface ProxyQueueItem {
+  url: string;
+  kind: string;
+  referer: string;
+  cookies: string;
+  signal?: AbortSignal;
+  resolve: (response: Response) => void;
+  reject: (error: unknown) => void;
+}
+
+let proxyQueue: ProxyQueueItem[] = [];
+let proxyFlushTimer: number | null = null;
+
+function decodeDataUrl(dataUrl: string): { mime: string; bytes: Uint8Array } | null {
+  const comma = dataUrl.indexOf(',');
+  if (!dataUrl.startsWith('data:') || comma < 0) return null;
+  const meta = dataUrl.slice(5, comma);
+  const isBase64 = /;base64$/i.test(meta);
+  const mime = meta.replace(/;base64$/i, '') || 'application/octet-stream';
+  if (!isBase64) return null;
+  try {
+    const bin = atob(dataUrl.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return { mime, bytes };
+  } catch {
+    return null;
+  }
+}
+
+function proxyKindCategory(kind: string): 'js' | 'css' | 'media' | 'other' {
+  const k = kind.toLowerCase();
+  if (k === 'js' || k === 'worker' || k === 'script') return 'js';
+  if (k === 'css') return 'css';
+  if (k === 'media') return 'media';
+  return 'other';
+}
+
+function proxyBatchLimit(category: 'js' | 'css' | 'media' | 'other'): number {
+  if (category === 'js') return 4;
+  if (category === 'css') return 4;
+  if (category === 'media') return 2;
+  return 12;
+}
+
+async function proxyFetchOne(item: ProxyQueueItem): Promise<Response> {
+  const response = await workerFetch('/api/proxy', {
+    method: 'POST',
+    credentials: 'include',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', Accept: '*/*' },
+    body: JSON.stringify({
+      url: item.url,
+      pageUrl: item.referer,
+      kind: item.kind,
+      cookies: item.cookies,
+    }),
+    signal: item.signal,
+  });
+  const upstreamHeader = response.headers.get('x-wm-upstream-status');
+  if (upstreamHeader === null) return response;
+  const upstreamStatus = Number(upstreamHeader);
+  if (!Number.isFinite(upstreamStatus) || upstreamStatus < 200 || upstreamStatus === response.status) return response;
+  const nullBody = upstreamStatus === 204 || upstreamStatus === 205 || upstreamStatus === 304;
+  return new Response(nullBody ? null : response.body, {
+    status: upstreamStatus,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+function errorStatus(error: string | undefined): number {
+  if (!error) return 502;
+  if (error.startsWith('http-')) {
+    const code = Number(error.slice(5));
+    if (Number.isFinite(code) && code >= 400 && code < 600) return code;
+  }
+  if (error === 'tracker') return 403;
+  if (error === 'too-large') return 413;
+  if (error === 'invalid' || error === 'invalid-url') return 400;
+  return 502;
+}
+
+async function runProxyBatch(batch: ProxyQueueItem[]): Promise<void> {
+  const pageUrl = batch.find((item) => item.referer)?.referer || '';
+  try {
+    const response = await workerFetch('/api/fetch-assets', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        pageUrl,
+        items: batch.map((item) => ({ url: item.url, kind: item.kind || undefined })),
+      }),
+    });
+    if (!response.ok) throw new Error(`fetch-assets-${response.status}`);
+    const data = (await response.json()) as { ok?: boolean; results?: Array<{ url?: string; dataUrl?: string; error?: string }> };
+    if (!data || data.ok !== true || !Array.isArray(data.results)) throw new Error('fetch-assets-invalid');
+    const byUrl = new Map<string, { dataUrl?: string; error?: string }>();
+    for (const row of data.results) {
+      if (row && typeof row.url === 'string') byUrl.set(row.url, row);
+    }
+    for (let index = 0; index < batch.length; index += 1) {
+      const item = batch[index];
+      if (item.signal?.aborted) {
+        item.reject(new DOMException('Aborted', 'AbortError'));
+        continue;
+      }
+      const row = data.results[index] ?? byUrl.get(item.url);
+      if (row && typeof row.dataUrl === 'string' && row.dataUrl.startsWith('data:')) {
+        const decoded = decodeDataUrl(row.dataUrl);
+        if (decoded) {
+          item.resolve(
+            new Response(decoded.bytes as unknown as BodyInit, {
+              status: 200,
+              statusText: 'OK',
+              headers: { 'Content-Type': decoded.mime, 'X-WM-Upstream-Status': '200' },
+            }),
+          );
+          continue;
+        }
+      }
+      item.resolve(new Response(null, { status: errorStatus(row?.error), statusText: row?.error || 'fetch-error' }));
+    }
+  } catch {
+    // Keep older or temporarily failing batch endpoints working by falling
+    // back to the per-resource proxy path.
+    await Promise.all(
+      batch.map(async (item) => {
+        try {
+          item.resolve(await proxyFetchOne(item));
+        } catch (error) {
+          item.reject(error);
+        }
+      }),
+    );
+  }
+}
+
+function flushProxyQueue(): void {
+  while (proxyQueue.length > 0) {
+    const first = proxyQueue[0];
+    const category = proxyKindCategory(first.kind);
+    const limit = proxyBatchLimit(category);
+    const batch: ProxyQueueItem[] = [];
+    let index = 0;
+    while (index < proxyQueue.length && batch.length < limit) {
+      if (proxyKindCategory(proxyQueue[index].kind) === category) {
+        batch.push(proxyQueue.splice(index, 1)[0]);
+      } else {
+        index += 1;
+      }
+    }
+    void runProxyBatch(batch);
+  }
+}
+
+function queueProxyFetch(item: ProxyQueueItem): void {
+  proxyQueue.push(item);
+  if (proxyFlushTimer !== null) return;
+  proxyFlushTimer = window.setTimeout(() => {
+    proxyFlushTimer = null;
+    flushProxyQueue();
+  }, 20);
+}
+
 function installProxyFetch(): void {
   if (installed) return;
   installed = true;
@@ -25,28 +192,33 @@ function installProxyFetch(): void {
     const headers = new Headers(init?.headers ?? undefined);
     const kind = headers.get('x-wm-kind') ?? '';
     const referer = headers.get('referer') ?? '';
-    const response = await workerFetch('/api/proxy', {
-      method: 'POST',
-      credentials: 'include',
-      cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', Accept: '*/*' },
-      body: JSON.stringify({
+    const cookies = activeCookies;
+    return await new Promise<Response>((resolve, reject) => {
+      if (init?.signal?.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      if (cookies) {
+        proxyFetchOne({
+          url: target,
+          kind,
+          referer,
+          cookies,
+          signal: init?.signal ?? undefined,
+          resolve,
+          reject,
+        }).then(resolve, reject);
+        return;
+      }
+      queueProxyFetch({
         url: target,
-        pageUrl: referer,
         kind,
-        cookies: activeCookies,
-      }),
-      signal: init?.signal ?? undefined,
-    });
-    const upstreamHeader = response.headers.get('x-wm-upstream-status');
-    if (upstreamHeader === null) return response;
-    const upstreamStatus = Number(upstreamHeader);
-    if (!Number.isFinite(upstreamStatus) || upstreamStatus < 200 || upstreamStatus === response.status) return response;
-    const nullBody = upstreamStatus === 204 || upstreamStatus === 205 || upstreamStatus === 304;
-    return new Response(nullBody ? null : response.body, {
-      status: upstreamStatus,
-      statusText: response.statusText,
-      headers: response.headers,
+        referer,
+        cookies,
+        signal: init?.signal ?? undefined,
+        resolve,
+        reject,
+      });
     });
   });
 }

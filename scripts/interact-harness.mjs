@@ -54,6 +54,13 @@ const TARGETS = [
   },
 ];
 
+const CALL_TYPE_TARGET = {
+  name: 'call-types',
+  label: 'Call-type audit (synthetic calls inside the snapshot frame)',
+  url: 'https://example.com/',
+  callTypeAudit: true,
+};
+
 function parseArgs() {
   const args = process.argv.slice(2);
   const options = {
@@ -259,6 +266,75 @@ function installInstrumentation() {
     });
   } catch {}
 
+  // navigator.sendBeacon: runtime replaces this stub; catch the assignment.
+  try {
+    let currentBeacon = typeof navigator.sendBeacon === 'function' ? navigator.sendBeacon.bind(navigator) : null;
+    Object.defineProperty(navigator, 'sendBeacon', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return function harnessSendBeacon(url, data) {
+          reportAttempt({ kind: 'beacon', url: String(url || ''), method: 'POST', transport: 'beacon' });
+          if (!currentBeacon) return false;
+          return currentBeacon(url, data);
+        };
+      },
+      set(fn) {
+        currentBeacon = typeof fn === 'function' ? fn.bind(navigator) : null;
+      },
+    });
+  } catch {}
+
+  // EventSource: runtime assigns WMEventSource. Wrap that class.
+  try {
+    let currentEs = window.EventSource;
+    Object.defineProperty(window, 'EventSource', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return currentEs;
+      },
+      set(Ctor) {
+        if (typeof Ctor !== 'function') {
+          currentEs = Ctor;
+          return;
+        }
+        function HarnessEventSource(url, options) {
+          reportAttempt({ kind: 'eventsource', url: String(url || ''), method: 'GET', transport: 'eventsource' });
+          if (arguments.length > 1) return new Ctor(url, options);
+          return new Ctor(url);
+        }
+        HarnessEventSource.prototype = Ctor.prototype;
+        for (const key of ['CONNECTING', 'OPEN', 'CLOSED']) {
+          try {
+            HarnessEventSource[key] = Ctor[key];
+          } catch {}
+        }
+        currentEs = HarnessEventSource;
+      },
+    });
+  } catch {}
+
+  // Form submit attempts: record the method and action before the runtime
+  // handler intercepts the event.
+  try {
+    window.addEventListener(
+      'submit',
+      (event) => {
+        const form = event.target;
+        if (!form || String(form.tagName || '').toLowerCase() !== 'form') return;
+        let action = '';
+        let method = 'GET';
+        try {
+          action = String(form.getAttribute('action') || location.href || '');
+          method = String(form.getAttribute('method') || 'GET').toUpperCase();
+        } catch {}
+        reportAttempt({ kind: 'form-submit', url: action, method, transport: 'form' });
+      },
+      true,
+    );
+  } catch {}
+
   // Media element play/load attempts (YouTube and game audio/video).
   try {
     if (window.HTMLMediaElement && HTMLMediaElement.prototype) {
@@ -431,6 +507,316 @@ async function playMediaInFrames(page, outDir, slug) {
   };
 }
 
+async function runCallTypeAudit(frame) {
+  return await frame.evaluate(async () => {
+    const out = {};
+    const H = 'https://httpbingo.org/anything/';
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const parseJson = (text) => {
+      try {
+        return JSON.parse(text);
+      } catch {
+        return null;
+      }
+    };
+    const waitFor = async (fn, ms = 10000) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        try {
+          const value = fn();
+          if (value) return value;
+        } catch {}
+        await sleep(80);
+      }
+      return null;
+    };
+    const rec = (key, pass, detail, extra) => {
+      out[key] = Object.assign({ pass: Boolean(pass), detail: String(detail || '').slice(0, 200) }, extra || {});
+    };
+
+    try {
+      const r = await fetch(H + 'fetch-json', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ wm: 'pass3-fetch-json' }),
+      });
+      const text = await r.text();
+      const j = parseJson(text);
+      rec('fetchJson', r.ok && j && j.method === 'POST' && j.json && j.json.wm === 'pass3-fetch-json', 'status=' + r.status, { status: r.status });
+    } catch (error) {
+      rec('fetchJson', false, String(error));
+    }
+
+    try {
+      const r = await fetch(H + 'fetch-form', {
+        method: 'POST',
+        body: new URLSearchParams({ wm: 'pass3-fetch-form' }),
+      });
+      const text = await r.text();
+      const j = parseJson(text);
+      const formWm = j && j.form && (Array.isArray(j.form.wm) ? j.form.wm[0] : j.form.wm);
+      rec('fetchForm', r.ok && j && j.method === 'POST' && formWm === 'pass3-fetch-form', 'status=' + r.status, { status: r.status });
+    } catch (error) {
+      rec('fetchForm', false, String(error));
+    }
+
+    try {
+      const fd = new FormData();
+      fd.append('wm', 'pass3-fetch-formdata');
+      const r = await fetch(H + 'fetch-formdata', { method: 'POST', body: fd });
+      const text = await r.text();
+      const j = parseJson(text);
+      const formWm = j && j.form && (Array.isArray(j.form.wm) ? j.form.wm[0] : j.form.wm);
+      rec('fetchFormData', r.ok && j && j.method === 'POST' && formWm === 'pass3-fetch-formdata', 'status=' + r.status, { status: r.status });
+    } catch (error) {
+      rec('fetchFormData', false, String(error));
+    }
+
+    const xhr = (method, url, body, headers) =>
+      new Promise((resolve) => {
+        try {
+          const x = new XMLHttpRequest();
+          x.open(method, url);
+          if (headers) for (const key of Object.keys(headers)) x.setRequestHeader(key, headers[key]);
+          x.onload = () => resolve({ status: x.status, text: x.responseText || '' });
+          x.onerror = () => resolve({ status: 0, text: '' });
+          x.send(body);
+        } catch (error) {
+          resolve({ status: 0, text: String(error) });
+        }
+      });
+
+    for (const method of ['PUT', 'PATCH', 'DELETE']) {
+      const key = 'xhr' + method.charAt(0) + method.slice(1).toLowerCase();
+      try {
+        const marker = 'pass3-xhr-' + method.toLowerCase();
+        const r = await xhr(method, H + 'xhr-' + method.toLowerCase(), JSON.stringify({ wm: marker }), { 'content-type': 'application/json' });
+        const j = parseJson(r.text);
+        const echo = j && ((j.json && j.json.wm === marker) || String(j.data || '').includes(marker));
+        rec(key, r.status === 200 && j && j.method === method && echo, 'status=' + r.status, { status: r.status });
+      } catch (error) {
+        rec(key, false, String(error));
+      }
+    }
+
+    const submitForm = async (endpoint, method, enctype, fields, file) => {
+      const before = Array.isArray(window.__wmFormResults) ? window.__wmFormResults.length : 0;
+      const form = document.createElement('form');
+      form.setAttribute('action', H + endpoint);
+      form.setAttribute('method', method);
+      if (enctype) form.setAttribute('enctype', enctype);
+      form.style.display = 'none';
+      for (const [name, value] of Object.entries(fields || {})) {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.name = name;
+        input.value = value;
+        form.appendChild(input);
+      }
+      if (file) {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.name = file.name || 'file';
+        try {
+          const dt = new DataTransfer();
+          dt.items.add(new File([file.content], file.filename, { type: file.type || 'text/plain' }));
+          input.files = dt.files;
+        } catch {}
+        form.appendChild(input);
+      }
+      document.body.appendChild(form);
+      try {
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      } catch {}
+      const record = await waitFor(() => {
+        const list = window.__wmFormResults || [];
+        return list.length > before ? list[list.length - 1] : null;
+      }, 12000);
+      try {
+        form.remove();
+      } catch {}
+      return record;
+    };
+
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const key = 'form' + method.charAt(0) + method.slice(1).toLowerCase();
+      try {
+        const marker = 'pass3-form-' + method.toLowerCase();
+        const recd = await submitForm('form-' + method.toLowerCase(), method, '', { wm: marker });
+        const echo = recd && typeof recd.echo === 'string' ? recd.echo : '';
+        rec(key, recd && recd.ok && recd.method === method && echo.includes(marker), recd ? 'status=' + recd.status + ' method=' + recd.method + ' echo=' + echo.slice(0, 120) : 'no form record', { status: recd ? recd.status : 0 });
+      } catch (error) {
+        rec(key, false, String(error));
+      }
+    }
+
+    try {
+      const recd = await submitForm('form-multipart', 'POST', 'multipart/form-data', { wm: 'pass3-form-multipart' }, { name: 'file', filename: 'wm-pass3.txt', content: 'wm-pass3-file-content', type: 'text/plain' });
+      const echo = recd && typeof recd.echo === 'string' ? recd.echo : '';
+      rec('formMultipartFile', recd && recd.ok && recd.enctype === 'multipart/form-data' && echo.includes('pass3-form-multipart') && echo.includes('wm-pass3-file-content'), recd ? 'status=' + recd.status + ' enctype=' + recd.enctype : 'no form record', { status: recd ? recd.status : 0 });
+    } catch (error) {
+      rec('formMultipartFile', false, String(error));
+    }
+
+    try {
+      const sent = navigator.sendBeacon('https://httpbin.org/anything/send-beacon', 'wm-pass3-beacon');
+      rec('sendBeacon', sent === true, 'returned=' + sent, { returned: sent === true });
+    } catch (error) {
+      rec('sendBeacon', false, String(error));
+    }
+
+    try {
+      const events = [];
+      let opened = false;
+      let errored = false;
+      await new Promise((resolve) => {
+        let es = null;
+        let finished = false;
+        const done = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          try {
+            es && es.close();
+          } catch {}
+          resolve();
+        };
+        const timer = setTimeout(done, 10000);
+        try {
+          es = new EventSource('https://httpbin.org/sse?count=1');
+          es.onopen = () => {
+            opened = true;
+          };
+          const got = (event) => {
+            events.push(String(event.data || ''));
+            clearTimeout(timer);
+            setTimeout(done, 180);
+          };
+          es.onmessage = got;
+          es.addEventListener('ping', got);
+          es.onerror = () => {
+            errored = true;
+            setTimeout(done, 80);
+          };
+        } catch (error) {
+          errored = true;
+          clearTimeout(timer);
+          done();
+        }
+      });
+      rec('eventSource', opened && events.length > 0, 'opened=' + opened + ' events=' + events.length, { events: events.length, opened, errored });
+    } catch (error) {
+      rec('eventSource', false, String(error));
+    }
+
+    try {
+      const messages = [];
+      let opened = false;
+      let closed = false;
+      await new Promise((resolve) => {
+        let ws = null;
+        let finished = false;
+        const done = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          try {
+            ws && ws.close();
+          } catch {}
+          resolve();
+        };
+        const timer = setTimeout(done, 10000);
+        try {
+          ws = new WebSocket('wss://echo.websocket.org');
+          ws.onopen = () => {
+            opened = true;
+            try {
+              ws.send('wm-pass3-ws');
+            } catch {}
+          };
+          ws.onmessage = (event) => {
+            const data = typeof event.data === 'string' ? event.data : '[binary]';
+            messages.push(data);
+            if (messages.some((item) => item.includes('wm-pass3-ws'))) setTimeout(done, 150);
+          };
+          ws.onerror = () => setTimeout(done, 80);
+          ws.onclose = () => {
+            closed = true;
+            done();
+          };
+        } catch {
+          setTimeout(done, 0);
+        }
+      });
+      rec('webSocket', opened && messages.some((item) => item.includes('wm-pass3-ws')), 'opened=' + opened + ' messages=' + messages.length + ' closed=' + closed, { opened, messages: messages.length });
+    } catch (error) {
+      rec('webSocket', false, String(error));
+    }
+
+    window.__hmCallTypeResults = out;
+    return out;
+  });
+}
+
+function buildCallTypeSummary(frameResults, apiRequests, attemptRows) {
+  const summary = {};
+  const okApi = (list) => list.filter((r) => typeof r.status === 'number' && r.status >= 200 && r.status < 400);
+  const markerFor = {
+    fetchJson: 'fetch-json',
+    fetchForm: 'fetch-form',
+    fetchFormData: 'fetch-formdata',
+    xhrPut: 'xhr-put',
+    xhrPatch: 'xhr-patch',
+    xhrDelete: 'xhr-delete',
+    sendBeacon: 'send-beacon',
+    formPost: 'form-post',
+    formPut: 'form-put',
+    formPatch: 'form-patch',
+    formDelete: 'form-delete',
+    formMultipartFile: 'form-multipart',
+  };
+  if (frameResults) {
+    for (const [name, frameResult] of Object.entries(frameResults)) {
+      let list = [];
+      if (name === 'eventSource') {
+        list = apiRequests.filter((r) => r.path === '/api/media' && String(r.targetUrl || '').includes('httpbin.org/sse'));
+      } else if (name === 'webSocket') {
+        list = apiRequests.filter((r) => r.path === '/api/ws' && String(r.targetUrl || '').includes('echo.websocket.org'));
+      } else if (markerFor[name]) {
+        const re = new RegExp('/anything/' + markerFor[name] + '(?:[?#]|$)');
+        list = apiRequests.filter((r) => re.test(String(r.targetUrl || '')));
+      }
+      const leftApp = okApi(list).length;
+      summary[name] = {
+        pass: Boolean(frameResult.pass) && leftApp > 0,
+        attempts: list.length,
+        leftApp,
+        detail: String(frameResult.detail || '').slice(0, 200),
+      };
+    }
+  }
+  const observed = {};
+  const kindCount = (kind) => (attemptRows || []).filter((a) => String(a.kind || a.transport || '') === kind).length;
+  observed.websocket = {
+    attempts: kindCount('websocket'),
+    leftApp: apiRequests.filter((r) => r.path === '/api/ws').length,
+  };
+  observed.eventsource = {
+    attempts: kindCount('eventsource'),
+    leftApp: apiRequests.filter((r) => r.path === '/api/media' && !String(r.targetUrl || '').includes('googlevideo.com')).length,
+  };
+  observed.beacon = {
+    attempts: kindCount('beacon'),
+    leftApp: apiRequests.filter((r) => r.path === '/api/live-api' && /beacon|wal\.wolfram\.com/i.test(String(r.targetUrl || ''))).length,
+  };
+  observed.formSubmit = {
+    attempts: kindCount('form-submit'),
+    leftApp: apiRequests.filter((r) => r.path === '/api/live-api' && /wp-comments-post|\/form-|guestbook/i.test(String(r.targetUrl || ''))).length,
+  };
+  summary.observed = observed;
+  return summary;
+}
+
 async function runTarget(browser, target, options, outDir) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
@@ -447,6 +833,27 @@ async function runTarget(browser, target, options, outDir) {
   page.on('request', (request) => {
     const pathname = apiPathOf(request.url(), options.api);
     if (!pathname) return;
+    let targetUrl = '';
+    let targetMethod = '';
+    let bodyContentType = '';
+    try {
+      const post = request.postData();
+      if (pathname === '/api/live-api' && post) {
+        const parsedBody = JSON.parse(post);
+        targetUrl = String(parsedBody.url || '');
+        targetMethod = String(parsedBody.method || '');
+        bodyContentType = String((parsedBody.headers && parsedBody.headers['content-type']) || '');
+      } else if (pathname === '/api/ws' && post) {
+        const parsedBody = JSON.parse(post);
+        targetUrl = String(parsedBody.url || '');
+        targetMethod = 'WS';
+      } else if (pathname === '/api/media') {
+        targetUrl = new URL(request.url()).searchParams.get('url') || '';
+        targetMethod = request.method();
+      }
+    } catch {
+      // Keep the raw request details.
+    }
     const record = {
       path: pathname,
       url: request.url().slice(0, 400),
@@ -455,6 +862,9 @@ async function runTarget(browser, target, options, outDir) {
       status: null,
       bytes: 0,
       failed: '',
+      targetUrl: targetUrl.slice(0, 400),
+      targetMethod,
+      bodyContentType,
     };
     apiRequests.push(record);
     requestsById.set(request, record);
@@ -547,6 +957,9 @@ async function runTarget(browser, target, options, outDir) {
     youtubePlayback: null,
     hostMessages: [],
     attemptRows: [],
+    callTypeResults: null,
+    callTypeError: '',
+    callTypes: null,
   };
 
   try {
@@ -603,6 +1016,29 @@ async function runTarget(browser, target, options, outDir) {
         await frameEl.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
       }
       await page.waitForTimeout(options.settleMs);
+      if (target.callTypeAudit) {
+        try {
+          let auditFrame = null;
+          for (const candidate of page.frames()) {
+            if (candidate === page.mainFrame()) continue;
+            try {
+              const ready = await candidate.evaluate(() => typeof window.fetch === 'function' && Boolean(document.body) && document.body.innerText.trim().length > 0);
+              if (ready) {
+                auditFrame = candidate;
+                break;
+              }
+            } catch {}
+          }
+          if (auditFrame) {
+            result.callTypeResults = await runCallTypeAudit(auditFrame);
+            await page.waitForTimeout(2000);
+          } else {
+            result.callTypeError = 'No snapshot frame found for call-type audit';
+          }
+        } catch (error) {
+          result.callTypeError = String(error && error.message ? error.message : error).slice(0, 300);
+        }
+      }
       result.youtubePlayback = await playMediaInFrames(page, outDir, targetSlug(target.name));
       result.status = 'player';
     } else if (status === 'error') {
@@ -722,7 +1158,11 @@ async function runTarget(browser, target, options, outDir) {
       bytes: r.bytes,
       failed: r.failed,
       url: r.url.slice(0, 240),
+      targetUrl: r.targetUrl.slice(0, 240),
+      targetMethod: r.targetMethod,
+      bodyContentType: r.bodyContentType,
     }));
+    result.callTypes = buildCallTypeSummary(result.callTypeResults, apiRequests, counted);
 
     // User-facing API call count: live-api + fetch-assets + frame + snapshot
     // calls (everything under /api/), excluding the frame-shell document load.
@@ -786,6 +1226,16 @@ function printSummary(results, outDir) {
       if (r.youtubePlayback.screenshots) console.log(`Playback screenshots: ${JSON.stringify(r.youtubePlayback.screenshots)}`);
     }
     console.log(`Screenshot: ${r.screenshot} | looksRight=${r.screenshotLooksRight} | ${r.visualSummary}`);
+    if (r.callTypes) {
+      const rows = Object.entries(r.callTypes)
+        .filter(([name]) => name !== 'observed')
+        .map(([name, value]) => `${name}=${value.pass ? 'PASS' : 'FAIL'}(left=${value.leftApp},attempts=${value.attempts})`);
+      if (rows.length > 0) console.log(`Call types: ${rows.join(' ')}`);
+      const obs = r.callTypes.observed || {};
+      const obsRows = Object.entries(obs).map(([name, value]) => `${name}=${value.leftApp}/${value.attempts}`);
+      console.log(`Observed call types (leftApp/attempts): ${obsRows.join(' ')}`);
+      if (r.callTypeError) console.log(`Call-type error: ${r.callTypeError}`);
+    }
   }
 }
 
@@ -796,8 +1246,9 @@ async function main() {
   const baseTargets = options.youtubeUrl
     ? TARGETS.map((t) => (t.name === 'youtube' ? { ...t, url: options.youtubeUrl } : t))
     : TARGETS;
+  const allTargets = [...baseTargets, CALL_TYPE_TARGET];
   const targets = options.only
-    ? baseTargets.filter((t) => options.only.includes(t.name) || options.only.includes(targetSlug(t.name)))
+    ? allTargets.filter((t) => options.only.includes(t.name) || options.only.includes(targetSlug(t.name)))
     : baseTargets;
   if (targets.length === 0) {
     console.error('No matching targets. Names: ' + TARGETS.map((t) => t.name).join(', '));

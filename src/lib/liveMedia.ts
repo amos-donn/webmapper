@@ -9,6 +9,133 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(out);
 }
 
+export interface WsRelayMessage {
+  data?: string;
+  base64?: string;
+}
+
+export interface WsRelayPayload {
+  ok: boolean;
+  opened?: boolean;
+  status?: number;
+  messages?: WsRelayMessage[];
+  error?: string;
+}
+
+export async function relayWebSocketRequest(
+  rawUrl: string,
+  origin: string,
+  message?: string,
+  messageBase64?: string,
+  binary?: boolean,
+): Promise<WsRelayPayload | null> {
+  try {
+    const response = await workerFetch('/api/ws', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        url: rawUrl,
+        origin,
+        ...(message ? { message } : {}),
+        ...(messageBase64 ? { messageBase64 } : {}),
+        ...(binary ? { binary: true } : {}),
+      }),
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as WsRelayPayload;
+  } catch {
+    return null;
+  }
+}
+
+const activeEventStreams = new Map<string, AbortController>();
+
+export function stopLiveEventStream(id: string): void {
+  const controller = activeEventStreams.get(id);
+  if (controller) {
+    activeEventStreams.delete(id);
+    controller.abort();
+  }
+}
+
+export function startLiveEventStream(
+  id: string,
+  pageUrl: string,
+  rawUrl: string,
+  post: (payload: Record<string, unknown>) => void,
+): void {
+  stopLiveEventStream(id);
+  const controller = new AbortController();
+  activeEventStreams.set(id, controller);
+  const send = (payload: Record<string, unknown>) => {
+    if (controller.signal.aborted) return;
+    post(payload);
+  };
+  const finish = () => {
+    if (activeEventStreams.get(id) === controller) activeEventStreams.delete(id);
+  };
+  void (async () => {
+    try {
+      const query = `?url=${encodeURIComponent(rawUrl)}&pageUrl=${encodeURIComponent(pageUrl)}`;
+      const response = await workerFetch(`/api/media${query}`, {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream, */*' },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        send({ type: 'event-source-error' });
+        finish();
+        return;
+      }
+      send({ type: 'event-source-open' });
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let dataLines: string[] = [];
+      let eventName = '';
+      let lastEventId = '';
+      const flushEvent = () => {
+        if (dataLines.length > 0) {
+          send({ type: 'event-source-message', event: eventName || 'message', data: dataLines.join('\n'), lastEventId });
+        }
+        dataLines = [];
+        eventName = '';
+      };
+      while (!controller.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newline = buffer.indexOf('\n');
+        while (newline >= 0) {
+          let line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          if (line.endsWith('\r')) line = line.slice(0, -1);
+          if (line === '') {
+            flushEvent();
+          } else if (!line.startsWith(':')) {
+            const colon = line.indexOf(':');
+            const field = colon < 0 ? line : line.slice(0, colon);
+            let value = colon < 0 ? '' : line.slice(colon + 1);
+            if (value.startsWith(' ')) value = value.slice(1);
+            if (field === 'data') dataLines.push(value);
+            else if (field === 'event') eventName = value;
+            else if (field === 'id') lastEventId = value;
+          }
+          newline = buffer.indexOf('\n');
+        }
+      }
+      flushEvent();
+      if (!controller.signal.aborted) send({ type: 'event-source-end' });
+    } catch {
+      if (!controller.signal.aborted) send({ type: 'event-source-error' });
+    } finally {
+      finish();
+    }
+  })();
+}
+
 export interface LiveMediaPayload {
   ok: boolean;
   status?: number;
