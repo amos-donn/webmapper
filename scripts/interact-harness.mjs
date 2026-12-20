@@ -149,9 +149,9 @@ const TARGETS = [
     url: 'https://www.independent.co.uk/',
   },
   {
-    name: 'saas-dropbox-login',
-    label: 'Dropbox login',
-    url: 'https://dropbox.com/login',
+    name: 'saas-hubspot-login',
+    label: 'HubSpot dashboard login',
+    url: 'https://app.hubspot.com/login',
   },
   {
     name: 'wiki-arch-links',
