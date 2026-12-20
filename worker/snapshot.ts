@@ -2854,7 +2854,8 @@ function assetUrl(raw){
   if(!u) return raw;
   if(Object.prototype.hasOwnProperty.call(WM_ASSETS,u)) return resolvePendingValue(WM_ASSETS[u]);
   try{var p=new URL(u); var k=p.pathname+p.search; if(pathAssetIndex[k]) return resolvePendingValue(WM_ASSETS[pathAssetIndex[k]]);}catch(e){}
-  if(u && /^https?:/i.test(u) && /\.(?:png|jpe?g|webp|gif|svg|avif|ico|bmp|woff2?|ttf|otf|mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov|css)(?:[?#]|$)/i.test(u)) reportMissingAsset(u);
+  if(u && /^https?:/i.test(u) && /\.css(?:[?#]|$)/i.test(u)){ reportMissingAsset(u); return 'data:text/css,'; }
+  if(u && /^https?:/i.test(u) && /\.(?:png|jpe?g|webp|gif|svg|avif|ico|bmp|woff2?|ttf|otf|mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(u)) reportMissingAsset(u);
   return raw;
 }
 function reportMissingAsset(u){

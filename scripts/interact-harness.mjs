@@ -754,6 +754,13 @@ async function runGameCheck(page, target, outDir, jsErrors) {
           if (!info || !info.visible || !startRe.test(info.text)) continue;
           return { el, ...info };
         }
+        // Menu controls can be plain div/span elements; use a text locator for them.
+        const textLoc = frame.getByText(startRe).first();
+        if (await textLoc.count().catch(() => 0)) {
+          const box = await textLoc.boundingBox().catch(() => null);
+          const txt = String(await textLoc.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 50);
+          if (box && box.width > 4 && box.height > 4 && startRe.test(txt)) return { el: textLoc, text: txt, x: box.x, y: box.y, w: box.width, h: box.height };
+        }
       } catch {}
     }
     return null;
@@ -871,9 +878,9 @@ async function runGameCheck(page, target, outDir, jsErrors) {
     try {
       const race = (promise, ms) =>
         Promise.race([promise.catch(() => {}), new Promise((resolve) => setTimeout(resolve, ms))]);
-      await race(page.keyboard.down(key), 1200);
+      await race(page.keyboard.down(key), 650);
       await page.waitForTimeout(hold);
-      await race(page.keyboard.up(key), 1200);
+      await race(page.keyboard.up(key), 650);
       keysSent += 1;
     } catch {}
     if (step % 2 === 0) {
