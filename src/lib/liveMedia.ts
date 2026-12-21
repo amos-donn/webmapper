@@ -1,4 +1,10 @@
+import { readSettings } from './settings';
 import { workerFetch } from './worker';
+
+function liveCallsSkipped(): boolean {
+  const settings = readSettings();
+  return settings.offline || settings.lightMode || settings.scriptsOff;
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let out = '';
@@ -87,6 +93,7 @@ export async function relayWebSocketRequest(
   messageBase64?: string,
   binary?: boolean,
 ): Promise<WsRelayPayload | null> {
+  if (liveCallsSkipped()) return null;
   const sessionKey = `${origin}|${rawUrl}`;
   wsRelayLastUsed.set(sessionKey, Date.now());
   try {
@@ -152,6 +159,10 @@ export function startLiveEventStream(
   post: (payload: Record<string, unknown>) => void,
 ): void {
   stopLiveEventStream(id);
+  if (liveCallsSkipped()) {
+    post({ type: 'event-source-error' });
+    return;
+  }
   if (eventStreamRetryBlocked(rawUrl)) {
     // A dead stream stops here after three failed opens or early ends in a
     // minute, so page reconnect loops no longer call the API.
@@ -257,6 +268,7 @@ export async function fetchLiveMedia(
   headers: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<LiveMediaPayload | null> {
+  if (liveCallsSkipped()) return null;
   const query =
     `?url=${encodeURIComponent(rawUrl)}&pageUrl=${encodeURIComponent(pageUrl)}`;
   const range = headers.range;

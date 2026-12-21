@@ -4,6 +4,8 @@ import type { PackMode, PackProgress, PackStage, PageSnapshot, SnapshotErrorCode
 import { isOptionalLazyScript } from '../../shared/capture-policy';
 import { formatNumber, hostOf, normalizeInputUrl } from '../../shared/url';
 import { frameShellUrl, injectCapturedResources, requestFramePack, requestSnapshot } from '../lib/snapshot';
+import { getSessionCalls, useCallCounts } from '../lib/callCounter';
+import { hostnameOf, isScriptAsset, readSettings } from '../lib/settings';
 import { workerFetch } from '../lib/worker';
 import {
   fetchLiveMedia,
@@ -217,6 +219,7 @@ function InteractLoadingScreen({
   starting,
   steps,
   percent,
+  calls,
   url,
   onUseReader,
 }: {
@@ -224,6 +227,7 @@ function InteractLoadingScreen({
   starting: boolean;
   steps: LoadingStep[];
   percent: number;
+  calls: number;
   url: string;
   onUseReader: () => void;
 }) {
@@ -255,7 +259,9 @@ function InteractLoadingScreen({
         <div className="interact-progress" data-interact-progress="true">
           <div className="interact-progress-head">
             <span className="interact-progress-label" data-interact-progress-label="true">
-              {active ? active.display : starting ? 'Starting page' : 'Packing page'}
+              {active
+                ? `${active.display}, ${formatNumber(calls)} ${calls === 1 ? 'call' : 'calls'}`
+                : `${starting ? 'Starting page' : 'Packing page'}, ${formatNumber(calls)} ${calls === 1 ? 'call' : 'calls'}`}
             </span>
             <span className="interact-progress-value" data-interact-progress-value="true">{percent}%</span>
           </div>
@@ -349,6 +355,8 @@ function errorHeading(code: SnapshotErrorCode): string {
       return 'That web address is not valid';
     case 'redirects':
       return 'This address redirects too many times';
+    case 'offline':
+      return 'Not saved on this device';
     case 'parse':
     case 'http_error':
     case 'unpackable':
@@ -514,6 +522,9 @@ export function InteractView({
   const captureFirstQueuedAtRef = useRef<number | null>(null);
   const [packError, setPackError] = useState<InteractPackError | null>(null);
   const [progress, setProgress] = useState<PackProgressState>({ steps: {}, active: null });
+  const callState = useCallCounts();
+  const loadBaselineRef = useRef(getSessionCalls());
+  const pageCalls = Math.max(0, callState.sessionCalls - loadBaselineRef.current);
   const [readerNote, setReaderNote] = useState('');
   const [frameNonce, setFrameNonce] = useState(0);
   const [frameReady, setFrameReady] = useState(false);
@@ -630,6 +641,8 @@ export function InteractView({
   const loadEntry = useCallback((entry: NavEntry, force: boolean, modeOverride?: PackMode) => {
     const seq = ++requestSeqRef.current;
     const mode = modeOverride ?? packModeRef.current;
+    loadBaselineRef.current = getSessionCalls();
+    const loadSettings = readSettings();
     setReaderNote('');
     setPackError(null);
     setLivePane(null);
@@ -641,6 +654,24 @@ export function InteractView({
     setShowLoadingUi(false);
     scheduleLoadingUi();
     if (force) capturedMapRef.current.delete(entry.url);
+
+    // Offline and Scripts off skip the script packer and use the reader view.
+    if (loadSettings.offline) {
+      setProgress({ steps: { page: {} }, active: 'page' });
+      setSnapshot(null);
+      setCapturedCount(0);
+      setReaderNote('Offline is on. Only pages saved in this browser open.');
+      setPhase('reader');
+      return;
+    }
+    if (loadSettings.lightMode || loadSettings.scriptsOff) {
+      setProgress({ steps: { page: {} }, active: 'page' });
+      setSnapshot(null);
+      setCapturedCount(0);
+      setReaderNote('Scripts are off. Showing the reader view from the page HTML and its own styles.');
+      setPhase('reader');
+      return;
+    }
 
     let cookies = '';
     try {
@@ -988,12 +1019,35 @@ export function InteractView({
       list.push(entry);
       byPage.set(entry.pageUrl, list);
     }
+    const captureSettings = readSettings();
     for (const [pageUrl, items] of byPage) {
+      const pageHost = hostnameOf(pageUrl);
+      const allowed = items.filter((item) => {
+        if (
+          (captureSettings.lightMode || captureSettings.externalFilesOff) &&
+          pageHost &&
+          hostnameOf(item.assetUrl, pageUrl) !== pageHost
+        ) {
+          captureInflightRef.current.delete(item.key);
+          item.resolve(null);
+          return false;
+        }
+        if (
+          (captureSettings.lightMode || captureSettings.scriptsOff) &&
+          isScriptAsset(item.assetUrl, item.kind)
+        ) {
+          captureInflightRef.current.delete(item.key);
+          item.resolve(null);
+          return false;
+        }
+        return true;
+      });
+      if (allowed.length === 0) continue;
       const batches: Array<typeof items> = [];
       const isMediaKind = (kind: string, url: string) =>
         kind === 'media' || /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(url);
-      const nonMedia = items.filter((item) => !isMediaKind(item.kind, item.assetUrl));
-      const media = items.filter((item) => isMediaKind(item.kind, item.assetUrl));
+      const nonMedia = allowed.filter((item) => !isMediaKind(item.kind, item.assetUrl));
+      const media = allowed.filter((item) => isMediaKind(item.kind, item.assetUrl));
       for (let i = 0; i < nonMedia.length; i += 16) batches.push(nonMedia.slice(i, i + 16));
       for (let i = 0; i < media.length; i += 2) batches.push(media.slice(i, i + 2));
       for (const batch of batches) {
@@ -1044,6 +1098,17 @@ export function InteractView({
 
   const captureRuntimeFile = useCallback(
     async (pageUrl: string, assetUrl: string, kind: string): Promise<string | null> => {
+      const callSettings = readSettings();
+      if (
+        (callSettings.lightMode || callSettings.externalFilesOff) &&
+        hostnameOf(pageUrl) &&
+        hostnameOf(assetUrl, pageUrl) !== hostnameOf(pageUrl)
+      ) {
+        return null;
+      }
+      if ((callSettings.lightMode || callSettings.scriptsOff) && isScriptAsset(assetUrl, kind)) {
+        return null;
+      }
       if ((kind === 'js' || kind === 'worker' || /\.m?js(?:[?#]|$)/i.test(assetUrl)) && isOptionalLazyScript(assetUrl)) {
         return null;
       }
@@ -1407,10 +1472,30 @@ export function InteractView({
           void (async () => {
             const frameEl = frameRef.current;
             if (!frameEl) return;
+            const missingSettings = readSettings();
+            const missingHost = hostnameOf(pageUrl);
+            const usable = entries.filter(([entryUrl, entryKind]) => {
+              if (
+                (missingSettings.lightMode || missingSettings.externalFilesOff) &&
+                missingHost &&
+                hostnameOf(entryUrl, pageUrl) !== missingHost
+              ) {
+                missingTriedRef.current.add(entryUrl);
+                return false;
+              }
+              if (
+                (missingSettings.lightMode || missingSettings.scriptsOff) &&
+                isScriptAsset(entryUrl, entryKind)
+              ) {
+                missingTriedRef.current.add(entryUrl);
+                return false;
+              }
+              return true;
+            });
             const batches: Array<Array<[string, string]>> = [];
             let entryIndex = 0;
-            while (entryIndex < entries.length) {
-              const [entryUrl, entryKind] = entries[entryIndex];
+            while (entryIndex < usable.length) {
+              const [entryUrl, entryKind] = usable[entryIndex];
               if (isOptionalLazyScript(entryUrl)) {
                 missingTriedRef.current.add(entryUrl);
                 entryIndex += 1;
@@ -1418,7 +1503,7 @@ export function InteractView({
               }
               const isMedia = entryKind === 'media' || /\.(?:mp4|webm|mp3|ogg|m4a|oga|wav|flac|mov)(?:[?#]|$)/i.test(entryUrl);
               const size = isMedia ? 1 : 16;
-              batches.push(entries.slice(entryIndex, entryIndex + size));
+              batches.push(usable.slice(entryIndex, entryIndex + size));
               entryIndex += size;
             }
             for (const batch of batches) {
@@ -2156,6 +2241,12 @@ export function InteractView({
           </div>
         </header>
 
+        {phase === 'player' ? (
+          <p className="interact-page-calls" data-interact-calls="true">
+            This page used {formatNumber(pageCalls)} {pageCalls === 1 ? 'call' : 'calls'}.
+          </p>
+        ) : null}
+
         {footerNotes.length > 0 && phase === 'player' ? (
           <div className="interact-hint" data-interact-hint="true" role="status">
             <Icon name="info" size={12} />
@@ -2228,6 +2319,7 @@ export function InteractView({
               starting={false}
               steps={loadingSteps}
               percent={progressPercent}
+              calls={pageCalls}
               url={currentEntry.url}
               onUseReader={handleUseStaticReader}
             />
@@ -2245,6 +2337,10 @@ export function InteractView({
               <span className="eyebrow">Webmapper · Interact</span>
               <h1>{packError.heading || errorHeading(packError.code)}</h1>
               <p>{packError.message}</p>
+              <p className="interact-error-calls" data-interact-calls="true">
+                This page used {formatNumber(pageCalls)} {pageCalls === 1 ? 'call' : 'calls'}
+                {pageCalls > 0 ? ' before it stopped.' : '.'}
+              </p>
               <p className="interact-error-url">{pathLabel(packError.url)}</p>
               <div className="full-page-state-actions">
                 <button
@@ -2315,6 +2411,7 @@ export function InteractView({
                   starting
                   steps={loadingSteps}
                   percent={progressPercent}
+                  calls={pageCalls}
                   url={snapshot.url || currentEntry.url}
                   onUseReader={handleUseStaticReader}
                 />

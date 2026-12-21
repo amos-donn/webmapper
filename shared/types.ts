@@ -157,6 +157,7 @@ export type ApiErrorCode =
   | 'timeout'
   | 'network'
   | 'worker'
+  | 'offline'
   | 'parse';
 
 interface PageSuccess {
@@ -288,6 +289,8 @@ export interface MappedPage {
   fetchedAt: string;
   /** Set when the card came back from the saved map, not from a new fetch. */
   restored?: boolean;
+  /** API requests this page used when it loaded. */
+  callsUsed?: number;
 }
 
 export interface QueueItem {

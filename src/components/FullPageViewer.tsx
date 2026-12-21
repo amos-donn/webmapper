@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PageData, PageSnapshot, SnapshotErrorCode } from '../../shared/types';
 import { chromeUrlParts, formatNumber, hostOf } from '../../shared/url';
 import { requestPage } from '../lib/api';
+import { getSessionCalls } from '../lib/callCounter';
 import { readTime } from '../lib/format';
+import { findSavedPageData } from '../lib/savedMap';
+import { readSettings } from '../lib/settings';
 import { requestSnapshot } from '../lib/snapshot';
 import { Icon, Spinner } from './Icons';
 import { ScrollingPage } from './ScrollingPage';
@@ -34,6 +37,7 @@ const ERROR_HEADINGS: Record<SnapshotErrorCode, string> = {
   timeout: 'This page took too long',
   network: 'Webmapper could not reach this site',
   worker: "Webmapper's Worker had a problem",
+  offline: 'Not saved on this device',
   parse: 'Webmapper could not read this page',
   unpackable: 'Webmapper could not render this page',
 };
@@ -54,6 +58,8 @@ const ERROR_FALLBACKS: Partial<Record<SnapshotErrorCode, string>> = {
   network: 'Webmapper could not reach this site. Check your connection and try again.',
   worker:
     'The Webmapper Worker had a problem with this page. This is not the site. Try again in a moment or open the live page.',
+  offline:
+    'Offline is on. This page is not saved in this browser. Turn Offline off in Settings to load it.',
 };
 
 function pathLabel(url: string): string {
@@ -97,6 +103,7 @@ export function FullPageViewer({
   const [errorHeading, setErrorHeading] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<SnapshotErrorCode | null>(null);
   const [frameReady, setFrameReady] = useState(false);
+  const [callsUsed, setCallsUsed] = useState<number | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [atBottom, setAtBottom] = useState(false);
   const [canScroll, setCanScroll] = useState(false);
@@ -104,8 +111,13 @@ export function FullPageViewer({
   const bodyRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const requestSeqRef = useRef(0);
+  const activeSettings = readSettings();
+  const offlineMode = activeSettings.offline === true;
+  // Scripts off and Offline use the reader view, never the script runner.
+  const effectiveSnapshot =
+    snapshotRender && !activeSettings.lightMode && !activeSettings.scriptsOff && !offlineMode;
 
-  const activeTitle = snapshotRender
+  const activeTitle = effectiveSnapshot
     ? status === 'ok' && snapshot
       ? snapshot.title || initialTitle || hostOf(url)
       : initialTitle || hostOf(url)
@@ -113,7 +125,7 @@ export function FullPageViewer({
       ? data.title || initialTitle || hostOf(url)
       : initialTitle || hostOf(url);
   const title = activeTitle;
-  const shownUrl = snapshotRender
+  const shownUrl = effectiveSnapshot
     ? status === 'ok' && snapshot
       ? snapshot.url
       : url
@@ -133,12 +145,34 @@ export function FullPageViewer({
     setFrameReady(false);
     setAtBottom(false);
     setCanScroll(false);
+    setCallsUsed(null);
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
 
-    if (snapshotRender) {
+    const settings = readSettings();
+    const offline = settings.offline === true;
+    const useSnapshot = snapshotRender && !settings.lightMode && !settings.scriptsOff && !offline;
+    const baseline = getSessionCalls();
+
+    if (offline) {
+      // Offline makes zero API calls. Only a page saved in this browser opens.
+      const saved = findSavedPageData(url);
+      if (saved) {
+        setData(saved);
+        setStatus('ok');
+      } else {
+        setErrorCode('offline');
+        setError(cleanErrorMessage('offline', ''));
+        setStatus('error');
+      }
+      setCallsUsed(0);
+      return;
+    }
+
+    if (useSnapshot) {
       void requestSnapshot(url, reloadKey > 0, 'advanced')
         .then((response) => {
           if (requestSeqRef.current !== seq) return;
+          setCallsUsed(Math.max(0, getSessionCalls() - baseline));
           if (response.ok) {
             setSnapshot(response.snapshot);
             setStatus('ok');
@@ -150,6 +184,7 @@ export function FullPageViewer({
         })
         .catch(() => {
           if (requestSeqRef.current !== seq) return;
+          setCallsUsed(Math.max(0, getSessionCalls() - baseline));
           setErrorCode('network');
           setError(cleanErrorMessage('network', ''));
           setStatus('error');
@@ -159,6 +194,7 @@ export function FullPageViewer({
 
     void requestPage(url).then((response) => {
       if (requestSeqRef.current !== seq) return;
+      setCallsUsed(Math.max(0, getSessionCalls() - baseline));
       if (response.ok) {
         setData(response.page);
         setStatus('ok');
@@ -186,7 +222,7 @@ export function FullPageViewer({
   }, [onClose]);
 
   useEffect(() => {
-    if (!snapshotRender || status !== 'ok' || !snapshot || frameReady) return;
+    if (!effectiveSnapshot || status !== 'ok' || !snapshot || frameReady) return;
     const timer = window.setTimeout(() => {
       setErrorCode('unpackable');
       setErrorHeading(null);
@@ -194,16 +230,16 @@ export function FullPageViewer({
       setStatus('error');
     }, 20_000);
     return () => window.clearTimeout(timer);
-  }, [snapshotRender, status, snapshot, frameReady]);
+  }, [effectiveSnapshot, status, snapshot, frameReady]);
 
   const measureScroll = useCallback(() => {
-    if (snapshotRender) return;
+    if (effectiveSnapshot) return;
     const el = bodyRef.current;
     if (!el) return;
     const scrollable = el.scrollHeight > el.clientHeight + 8;
     setCanScroll(scrollable);
     setAtBottom(scrollable && el.scrollTop + el.clientHeight >= el.scrollHeight - 10);
-  }, [snapshotRender]);
+  }, [effectiveSnapshot]);
 
   useEffect(() => {
     measureScroll();
@@ -246,14 +282,15 @@ export function FullPageViewer({
   }, []);
 
   const cueLabel = !canScroll ? 'Whole page' : atBottom ? 'End of page' : 'Scroll to read';
-  const packedView = snapshotRender && status === 'ok' && Boolean(snapshot);
+  const packedView = effectiveSnapshot && status === 'ok' && Boolean(snapshot);
 
   return (
     <div
       className={`full-page-view${pageMode ? ' is-page' : ''}`}
       data-full-page-view="true"
       data-full-page-status={status}
-      data-full-page-render={snapshotRender ? 'snapshot' : 'static'}
+      data-full-page-render={effectiveSnapshot ? 'snapshot' : 'static'}
+      data-full-page-offline={offlineMode ? 'true' : undefined}
       data-full-page-error-code={status === 'error' && errorCode ? errorCode : undefined}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -267,7 +304,7 @@ export function FullPageViewer({
         <header className="full-page-head">
           <div className="full-page-titles">
             <span className="eyebrow">
-              {snapshotRender ? 'Full page · offline render' : 'Full page · on demand'}
+              {effectiveSnapshot ? 'Full page · offline render' : 'Full page · on demand'}
             </span>
             <h2>{title}</h2>
             <span className="full-page-url" title={shownUrl}>
@@ -341,10 +378,10 @@ export function FullPageViewer({
             <div className="full-page-state is-loading" role="status" aria-live="polite">
               <Spinner size={22} />
               <h3>
-                {snapshotRender ? 'Packing the page to render its scripts' : 'Reading the whole page live'}
+                {effectiveSnapshot ? 'Packing the page to render its scripts' : 'Reading the whole page live'}
               </h3>
               <p>
-                {snapshotRender
+                {effectiveSnapshot
                   ? `Webmapper packs ${hostOf(url)} and its files, runs its scripts, and shows the page in a read-only frame.`
                   : `Fetching and rendering ${hostOf(url)} in full. Only this page loads; the rest of the map keeps its top previews.`}
               </p>
@@ -364,6 +401,12 @@ export function FullPageViewer({
               <span className="eyebrow">Webmapper · Full page</span>
               <h3>{errorHeading ?? headingForError(errorCode, error)}</h3>
               <p>{error}</p>
+              {callsUsed !== null ? (
+                <p className="full-page-calls" data-full-page-calls="true">
+                  This page used {formatNumber(callsUsed)} {callsUsed === 1 ? 'call' : 'calls'}
+                  {callsUsed > 0 ? ' before it stopped.' : '.'}
+                </p>
+              ) : null}
               <div className="full-page-state-actions">
                 <button
                   type="button"
@@ -402,6 +445,9 @@ export function FullPageViewer({
                   Packed offline at {readTime(snapshot.packedAt)}
                 </span>
                 <span>Page scripts stay in the offline frame</span>
+                <span className="full-page-calls" data-full-page-calls="true">
+                  This page used {formatNumber(callsUsed ?? 0)} {callsUsed === 1 ? 'call' : 'calls'}
+                </span>
                 <button
                   type="button"
                   className="full-page-again"
@@ -414,7 +460,7 @@ export function FullPageViewer({
             </>
           ) : null}
 
-          {status === 'ok' && !snapshotRender && data ? (
+          {status === 'ok' && !effectiveSnapshot && data ? (
             <>
               {data.needsScripts ? (
                 <div className="full-page-note" role="note">
@@ -448,6 +494,9 @@ export function FullPageViewer({
                 <span>
                   {formatNumber(data.links.length)} {data.links.length === 1 ? 'link' : 'links'} on
                   this page
+                </span>
+                <span className="full-page-calls" data-full-page-calls="true">
+                  This page used {formatNumber(callsUsed ?? 0)} {callsUsed === 1 ? 'call' : 'calls'}
                 </span>
                 <button
                   type="button"

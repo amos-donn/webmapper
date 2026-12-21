@@ -6,11 +6,13 @@ import {
   type SnapshotPackRun,
 } from '../../worker/snapshot';
 import { workerFetch } from './worker';
+import { hostnameOf, isScriptAsset, readSettings } from './settings';
 
 type ProgressListener = (progress: PackProgress) => void;
 
 let installed = false;
 let activeCookies = '';
+let activePageUrl = '';
 
 interface ProxyQueueItem {
   url: string;
@@ -198,6 +200,22 @@ function installProxyFetch(): void {
         reject(new DOMException('Aborted', 'AbortError'));
         return;
       }
+      const settings = readSettings();
+      if (settings.offline) {
+        resolve(new Response(null, { status: 503, statusText: 'offline' }));
+        return;
+      }
+      if (settings.lightMode || settings.externalFilesOff) {
+        const pageHost = hostnameOf(activePageUrl || referer);
+        if (pageHost && hostnameOf(target, activePageUrl || referer) !== pageHost) {
+          resolve(new Response(null, { status: 404, statusText: 'external-off' }));
+          return;
+        }
+      }
+      if ((settings.lightMode || settings.scriptsOff) && isScriptAsset(target, kind)) {
+        resolve(new Response(null, { status: 404, statusText: 'scripts-off' }));
+        return;
+      }
       if (cookies) {
         proxyFetchOne({
           url: target,
@@ -312,6 +330,7 @@ export async function packHtmlInBrowser(
 ): Promise<SnapshotResponse> {
   installProxyFetch();
   activeCookies = cookies;
+  activePageUrl = finalUrl || requestedUrl;
   const packStartedAt = Date.now();
   const packDeadline = deadline ?? packStartedAt + 30_000;
   try {
@@ -369,5 +388,6 @@ export async function packHtmlInBrowser(
     };
   } finally {
     activeCookies = '';
+    activePageUrl = '';
   }
 }

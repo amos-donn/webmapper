@@ -95,6 +95,7 @@ interface StoredCard {
   needsScripts?: boolean;
   frameBlocked?: boolean;
   fetchedAt?: string;
+  callsUsed?: number;
 }
 
 interface StoredMap {
@@ -231,6 +232,9 @@ function serializeMap(
       };
     }
     if (page.fetchedAt) card.fetchedAt = page.fetchedAt;
+    if (typeof page.callsUsed === 'number' && Number.isFinite(page.callsUsed) && page.callsUsed >= 0) {
+      card.callsUsed = Math.floor(page.callsUsed);
+    }
     return card;
   });
 
@@ -645,6 +649,9 @@ function parseCard(raw: unknown): MappedPage | null {
       data,
       fetchedAt,
       restored: true,
+      ...(typeof obj.callsUsed === 'number' && Number.isFinite(obj.callsUsed) && obj.callsUsed >= 0
+        ? { callsUsed: Math.floor(obj.callsUsed) }
+        : {}),
     };
   }
 
@@ -666,6 +673,9 @@ function parseCard(raw: unknown): MappedPage | null {
     error,
     fetchedAt,
     restored: true,
+    ...(typeof obj.callsUsed === 'number' && Number.isFinite(obj.callsUsed) && obj.callsUsed >= 0
+      ? { callsUsed: Math.floor(obj.callsUsed) }
+      : {}),
   };
 }
 
@@ -790,6 +800,21 @@ export function readSavedMap(): RestoredMap | null {
     }
     return null;
   }
+}
+
+/** Saved page data for Offline mode. Returns null when the page is not in browser storage. */
+export function findSavedPageData(url: string): PageData | null {
+  const restored = readSavedMap();
+  if (!restored) return null;
+  const normalized = normalizeInputUrl(url) ?? url;
+  const key = canonicalUrlKey(normalized);
+  const page = restored.pages.find(
+    (candidate) =>
+      candidate.status === 'ok' &&
+      Boolean(candidate.data) &&
+      (candidate.aliases.includes(key) || canonicalUrlKey(candidate.url) === key),
+  );
+  return page?.data ?? null;
 }
 
 function parseStoredScrapes(raw: string): StoredScrape[] {

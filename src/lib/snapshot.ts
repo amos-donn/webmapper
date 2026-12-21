@@ -6,8 +6,22 @@ import type {
   SnapshotResponse,
 } from '../../shared/types';
 import { fetchPackSource, packHtmlInBrowser } from './browserPack';
-import { ignoreRobotsActive } from './settings';
+import {
+  hostnameOf,
+  ignoreRobotsActive,
+  isScriptAsset,
+  readSettings,
+} from './settings';
 import { workerFetch, workerUrl } from './worker';
+
+const FRAME_OFF_PLACEHOLDER = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><meta name="color-scheme" content="light only" />
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; background: #f4f1ea; color: #6f6a60; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 14px; }
+  .wm-frame-off { padding: 14px 18px; border-radius: 8px; background: #ffffff; }
+</style></head>
+<body><div class="wm-frame-off" data-wm-frame-off="true">Embedded frame is off</div></body></html>`;
 
 type SnapshotProgressListener = (progress: PackProgress) => void;
 
@@ -279,11 +293,26 @@ async function hydratePendingAssets(
   // Tokens that no longer occur in the packed HTML are never used; do not
   // spend requests or bytes on them.
   const usedTokens = new Set(snapshot.html.match(/wm-pending-(?:asset|script)-\d+/g) ?? []);
+  const settings = readSettings();
+  const pageHost = hostnameOf(snapshot.url);
+  const assetAllowed = (asset: PendingAsset): boolean => {
+    if ((settings.lightMode || settings.externalFilesOff) && pageHost && hostnameOf(asset.url) !== pageHost) {
+      return false;
+    }
+    if ((settings.lightMode || settings.scriptsOff) && isScriptAsset(asset.url, asset.kind)) {
+      return false;
+    }
+    return true;
+  };
+  const skippedTokens = new Set(
+    assets.filter((asset) => !assetAllowed(asset)).map((asset) => asset.token),
+  );
   const allWanted = assets.filter(
     (asset) =>
       asset.kind !== 'media' &&
       !/\.m?js(?:[?#]|$)/i.test(asset.url) &&
-      usedTokens.has(asset.token),
+      usedTokens.has(asset.token) &&
+      assetAllowed(asset),
   );
   const maxAssets = snapshot.packMode === 'advanced' ? 260 : 180;
   // Load critical assets before the frame starts: scripts, styles, data, fonts
@@ -411,6 +440,10 @@ async function hydratePendingAssets(
   // megabytes.
   const pendingMap: Record<string, string> = {};
   for (const asset of assets) {
+    if (skippedTokens.has(asset.token)) {
+      pendingMap[asset.token] = 'data:,';
+      continue;
+    }
     const dataUrl = dataByUrl.get(asset.url);
     if (dataUrl) pendingMap[asset.token] = dataUrl;
     else if (asset.kind === 'image' || asset.kind === 'icon') pendingMap[asset.token] = asset.url;
@@ -454,6 +487,12 @@ export async function requestFramePack(
   frameUrl: string,
   advanced: boolean,
 ): Promise<PackedFrameResult> {
+  const settings = readSettings();
+  if (settings.lightMode || settings.iframesOff) {
+    // Iframes off: skip /api/frame and any files the frame would need.
+    return { ok: true, html: FRAME_OFF_PLACEHOLDER };
+  }
+  if (settings.offline) return { ok: false, reason: 'offline' };
   try {
     const response = await workerFetch('/api/frame', {
       method: 'POST',
@@ -521,6 +560,15 @@ export async function requestSnapshot(
   const key = snapshotKey(url);
   if (!key) {
     return { ok: false, code: 'invalid_url', message: 'Add a web address to pack.', url };
+  }
+  const preSettings = readSettings();
+  if (preSettings.offline) {
+    return {
+      ok: false,
+      code: 'offline',
+      message: 'Offline is on. This page is not saved in this browser. Turn Offline off in Settings to load it.',
+      url: key,
+    };
   }
   const cookieHeader = typeof cookies === 'string' ? cookies.trim().slice(0, 4000) : '';
   const personal = cookieHeader.length > 0;

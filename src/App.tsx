@@ -31,6 +31,7 @@ import { MapBar } from './components/MapBar';
 import { SidePanel } from './components/SidePanel';
 import { TopBar } from './components/TopBar';
 import { requestPage } from './lib/api';
+import { getSessionCalls } from './lib/callCounter';
 import { normalizeCardDisplay } from './lib/cardDisplay';
 import {
   DEFAULT_CRAWL_SCOPE,
@@ -125,6 +126,7 @@ function draftFromResponse(
   parent: MappedPage | null,
   linkId: number | null,
   viaExternal: boolean,
+  callsUsed: number,
 ): { draft: PageDraft; internalQueue: QueueLinkSeed[] } {
   const requestedKey = canonicalUrlKey(requestedUrl);
   const now = new Date().toISOString();
@@ -135,6 +137,7 @@ function draftFromResponse(
     parentLinkId: linkId,
     viaExternal,
     fetchedAt: now,
+    callsUsed,
   };
 
   if (response.ok) {
@@ -251,6 +254,8 @@ function failureReason(code: string, message?: string): string {
       return message?.toLowerCase().includes('redirect') ? 'Too many redirects' : 'Site unreachable';
     case 'worker':
       return "Webmapper's Worker had a problem";
+    case 'offline':
+      return 'Not saved (Offline is on)';
     case 'http_error':
       return message?.toLowerCase().includes('redirect') ? 'Too many redirects' : 'Site returned an error';
     default:
@@ -871,6 +876,7 @@ export default function App() {
       forcedId?: string,
     ): Promise<FetchedDraft | null> => {
       let response: PageResponse;
+      const callsBefore = getSessionCalls();
       try {
         response = await requestPage(targetUrl);
       } catch {
@@ -881,6 +887,7 @@ export default function App() {
           url: targetUrl,
         };
       }
+      const callsUsed = Math.max(0, getSessionCalls() - callsBefore);
 
       if (runIdRef.current !== runId) return null;
 
@@ -892,6 +899,7 @@ export default function App() {
         parent,
         meta.linkId,
         meta.viaExternal,
+        callsUsed,
       );
       return { draft, internalQueue, response, targetUrl };
     },
@@ -2989,6 +2997,7 @@ export default function App() {
             crossLinkMode={settings.crossLinkMode}
             fetchExternalEnabled={settings.fetchExternal}
             renderFallback={settings.renderFallback}
+            scriptsOff={settings.lightMode || settings.scriptsOff}
             cloudMode={settings.cloudMode}
             unloadNonce={unloadNonce}
             onScriptContent={handleScriptContent}
@@ -3038,6 +3047,7 @@ export default function App() {
           onClose={() => setSheetOpen(false)}
           onFindOnCanvas={handleFindOnCanvas}
           fullPage={settings.fullPage}
+          scriptsOff={settings.lightMode || settings.scriptsOff}
           onOpenFullPage={(page) => openFullPage(page.url, page.data?.title)}
           onInteract={(page) => openInteract(page.url, page.data?.title)}
           searchHighlight={inspectorHighlight}

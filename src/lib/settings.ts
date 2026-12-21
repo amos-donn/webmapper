@@ -18,6 +18,16 @@ export interface AppSettings {
   ignoreRobots: boolean;
   /** When the user accepted the ignore-robots agreement, stored in browser storage. */
   robotsAcceptedAt: string | null;
+  /** Master switch: turns iframesOff, externalFilesOff and scriptsOff on together. */
+  lightMode: boolean;
+  /** Skip embedded frames and the files they need. */
+  iframesOff: boolean;
+  /** Fetch only files from the page's own host. */
+  externalFilesOff: boolean;
+  /** Reader view from HTML and own styles; skip live API, WebSockets and script chunks. */
+  scriptsOff: boolean;
+  /** Make zero API calls; only pages saved in browser storage open. */
+  offline: boolean;
 }
 
 const SETTINGS_KEY = 'webmapper.settings';
@@ -31,6 +41,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   fullPage: false,
   ignoreRobots: false,
   robotsAcceptedAt: null,
+  lightMode: false,
+  iframesOff: false,
+  externalFilesOff: false,
+  scriptsOff: false,
+  offline: false,
 };
 
 export function normalizeSettings(raw: unknown): AppSettings {
@@ -39,6 +54,7 @@ export function normalizeSettings(raw: unknown): AppSettings {
     typeof input.robotsAcceptedAt === 'string' && input.robotsAcceptedAt.trim()
       ? input.robotsAcceptedAt
       : null;
+  const lightMode = input.lightMode === true;
   return {
     crossLinks: typeof input.crossLinks === 'boolean' ? input.crossLinks : DEFAULT_SETTINGS.crossLinks,
     crossLinkMode: input.crossLinkMode === 'site' ? 'site' : 'exact',
@@ -52,6 +68,11 @@ export function normalizeSettings(raw: unknown): AppSettings {
         ? true
         : DEFAULT_SETTINGS.ignoreRobots,
     robotsAcceptedAt,
+    lightMode,
+    iframesOff: lightMode ? true : input.iframesOff === true,
+    externalFilesOff: lightMode ? true : input.externalFilesOff === true,
+    scriptsOff: lightMode ? true : input.scriptsOff === true,
+    offline: input.offline === true,
   };
 }
 
@@ -77,4 +98,49 @@ export function saveSettings(settings: AppSettings): void {
   } catch {
     // Storage can be unavailable in private modes; settings still apply for this session.
   }
+}
+
+/** Host name of a URL, resolved against an optional page URL. Empty on parse failure. */
+export function hostnameOf(url: string, base?: string): string {
+  try {
+    return new URL(url, base).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/** True when url has the same host as pageUrl. */
+export function isSameHost(url: string, pageUrl: string): boolean {
+  const pageHost = hostnameOf(pageUrl);
+  if (!pageHost) return false;
+  return hostnameOf(url, pageUrl) === pageHost;
+}
+
+/** Script files and script chunks, by kind or by URL. */
+export function isScriptAsset(url: string, kind?: string): boolean {
+  const k = (kind ?? '').toLowerCase();
+  if (k === 'js' || k === 'script' || k === 'worker' || k === 'module') return true;
+  return /\.m?js(?:[?#]|$)/i.test(url);
+}
+
+/** True when the page's external files must be skipped. */
+export function externalFilesOffActive(): boolean {
+  const s = readSettings();
+  return s.lightMode || s.externalFilesOff;
+}
+
+/** True when scripts must not run and script-driven calls are skipped. */
+export function scriptsOffActive(): boolean {
+  const s = readSettings();
+  return s.lightMode || s.scriptsOff;
+}
+
+/** True when embedded frames must not load. */
+export function iframesOffActive(): boolean {
+  const s = readSettings();
+  return s.lightMode || s.iframesOff;
+}
+
+export function offlineActive(): boolean {
+  return readSettings().offline === true;
 }

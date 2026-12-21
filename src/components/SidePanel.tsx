@@ -39,6 +39,7 @@ interface SidePanelProps {
   onClose: () => void;
   onFindOnCanvas: (pageId: string) => void;
   fullPage: boolean;
+  scriptsOff: boolean;
   onOpenFullPage: (page: MappedPage) => void;
   onInteract: (page: MappedPage) => void;
   searchHighlight: { pageId: string; linkId: number; nonce: number } | null;
@@ -66,6 +67,8 @@ function statusLabel(page: MappedPage): string {
       return 'Unreachable';
     case 'worker':
       return 'Worker problem';
+    case 'offline':
+      return 'Not saved (Offline is on)';
     default:
       return 'Not mapped';
   }
@@ -120,6 +123,7 @@ export function SidePanel({
   onClose,
   onFindOnCanvas,
   fullPage,
+  scriptsOff,
   onOpenFullPage,
   onInteract,
   searchHighlight,
@@ -134,7 +138,7 @@ export function SidePanel({
       page.data.blocks.length === 0,
   );
   const scriptPage = Boolean(
-    page?.status === 'ok' && page.data?.needsScripts && !restoredMissing,
+    page?.status === 'ok' && page.data?.needsScripts && !restoredMissing && !scriptsOff,
   );
   const scriptCanRender = Boolean(
     page?.status === 'ok' &&
@@ -306,6 +310,13 @@ export function SidePanel({
               </span>
               <span className="side-time">Read at {readTime(page.fetchedAt)}</span>
             </div>
+            {page.callsUsed != null && page.status !== 'loading' ? (
+              <p className="side-calls" data-page-calls={page.callsUsed}>
+                This page used {formatNumber(page.callsUsed)}{' '}
+                {page.callsUsed === 1 ? 'call' : 'calls'}
+                {page.status === 'error' ? ' before it stopped.' : '.'}
+              </p>
+            ) : null}
 
             <h2 className="side-title">
               {page.status === 'ok' && page.data

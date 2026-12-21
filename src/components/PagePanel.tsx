@@ -84,6 +84,7 @@ interface PagePanelProps {
   familyState: 'family' | 'dim' | null;
   cardDisplay: CardDisplay;
   renderFallback: RenderFallback;
+  scriptsOff: boolean;
   cloudMode: boolean;
   cloudRevealed: boolean;
   renderActive: boolean;
@@ -269,6 +270,11 @@ const ERROR_META: Record<ApiErrorCode, { title: string; icon: IconName; foot: st
     title: "Webmapper's Worker had a problem",
     icon: 'alert',
     foot: 'This is not the site. Try again in a moment or open the page in your browser.',
+  },
+  offline: {
+    title: 'Not saved offline',
+    icon: 'ban',
+    foot: 'Offline is on. This page is not saved in this browser.',
   },
   parse: {
     title: 'HTML could not be read',
@@ -541,6 +547,7 @@ function PagePanelComponent({
   familyState,
   cardDisplay,
   renderFallback,
+  scriptsOff,
   cloudMode,
   cloudRevealed,
   renderActive,
@@ -572,7 +579,8 @@ function PagePanelComponent({
     page.restored && data && !data.renderHtml && data.blocks.length === 0,
   );
   const emptyPage = Boolean(data && !restoredMissing && pageHasNoText(data));
-  const scriptPage = Boolean(data && data.needsScripts);
+  // Scripts off shows the reader view from the cleaned HTML and its own styles.
+  const scriptPage = Boolean(data && data.needsScripts && !scriptsOff);
   // Prefer the live page in its own sandboxed origin when the site allows
   // framing. Only fall back to the opaque-origin snapshot when framing is
   // blocked and the page's scripts are self-contained (inline).
@@ -586,7 +594,9 @@ function PagePanelComponent({
   const scriptFallback = Boolean(
     scriptActive && (scriptStatus === 'failed' || !scriptRoute),
   );
-  const plainEmptyCompact = !data || (emptyPage && !hasLinks && !scriptPage);
+  // Scripts off keeps the cleaned HTML reader visible even when the page has little text.
+  const plainEmptyCompact =
+    !data || (emptyPage && !hasLinks && !scriptPage && !(scriptsOff && Boolean(data?.renderHtml)));
   const compactPage = loadingPage || plainEmptyCompact || scriptFallback;
   const compactLayout = compactPage || restoredMissing;
   const railWidth = data ? railWidthForData(data) : position.railWidth || RAIL_WIDTH;

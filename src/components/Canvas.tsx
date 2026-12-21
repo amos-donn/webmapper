@@ -59,6 +59,7 @@ interface CanvasProps {
   crossLinkMode: CrossLinkMode;
   fetchExternalEnabled: boolean;
   renderFallback: RenderFallback;
+  scriptsOff: boolean;
   cloudMode: boolean;
   unloadNonce: number;
   onScriptContent: (pageId: string, content: ScriptFrameContent) => void;
@@ -291,6 +292,7 @@ function FullscreenCard({
   retrying,
   cardDisplay,
   renderFallback,
+  scriptsOff,
   targets,
   boxes,
   onBoxes,
@@ -310,6 +312,7 @@ function FullscreenCard({
   retrying: boolean;
   cardDisplay: CardDisplay;
   renderFallback: RenderFallback;
+  scriptsOff: boolean;
   targets: TargetLookup;
   boxes: RawLinkBoxes;
   onBoxes: (pageId: string, boxes: RawLinkBoxes) => void;
@@ -385,6 +388,7 @@ function FullscreenCard({
             familyState={null}
             cardDisplay={cardDisplay}
             renderFallback={renderFallback}
+            scriptsOff={scriptsOff}
             cloudMode={false}
             cloudRevealed
             renderActive
@@ -432,6 +436,7 @@ export function Canvas({
   crossLinkMode,
   fetchExternalEnabled,
   renderFallback,
+  scriptsOff,
   cloudMode,
   unloadNonce,
   onScriptContent,
@@ -2974,6 +2979,7 @@ export function Canvas({
                 familyState={familyActive ? (familySet.has(page.id) ? 'family' : 'dim') : null}
                 cardDisplay={cardDisplay}
                 renderFallback={renderFallback}
+                scriptsOff={scriptsOff}
                 cloudMode={cloudMode}
                 cloudRevealed={cloudRevealed.has(page.id)}
                 renderActive={renderActive}
@@ -3120,6 +3126,7 @@ export function Canvas({
           retrying={fetchingUrls.has(canonicalUrlKey(fullscreenPage.url))}
           cardDisplay={cardDisplay}
           renderFallback={renderFallback}
+          scriptsOff={scriptsOff}
           targets={targets}
           boxes={pageBoxes[fullscreenPage.id] ?? EMPTY_BOXES}
           onBoxes={handleBoxes}
