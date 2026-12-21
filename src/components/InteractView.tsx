@@ -5,7 +5,7 @@ import { isOptionalLazyScript } from '../../shared/capture-policy';
 import { formatNumber, hostOf, normalizeInputUrl } from '../../shared/url';
 import { frameShellUrl, injectCapturedResources, requestFramePack, requestSnapshot } from '../lib/snapshot';
 import { getSessionCalls, useCallCounts } from '../lib/callCounter';
-import { hostnameOf, isScriptAsset, readSettings } from '../lib/settings';
+import { hostnameOf, isScriptAsset, readSettings, type AppSettings } from '../lib/settings';
 import { workerFetch } from '../lib/worker';
 import {
   fetchLiveMedia,
@@ -17,12 +17,15 @@ import {
 import type { CapturedResources } from '../lib/snapshot';
 import { FullPageViewer } from './FullPageViewer';
 import { Icon, Spinner } from './Icons';
+import { SavingCallsSettings } from './SavingCallsSettings';
 
 interface InteractViewProps {
   url: string | null;
   title?: string;
   backLabel?: string;
   onClose: () => void;
+  settings: AppSettings;
+  onSettingsChange: (patch: Partial<AppSettings>) => void;
 }
 
 type InteractPhase = 'idle' | 'packing' | 'player' | 'reader' | 'error';
@@ -488,6 +491,8 @@ export function InteractView({
   title: initialTitle,
   backLabel = 'Back to map',
   onClose,
+  settings,
+  onSettingsChange,
 }: InteractViewProps) {
   const initialEntryRef = useRef<NavEntry | null>(
     url ? { id: 1, url, title: initialTitle ?? '' } : null,
@@ -535,6 +540,9 @@ export function InteractView({
   const [blocked, setBlocked] = useState<BlockedAttempt[]>([]);
   const [actionNotice, setActionNotice] = useState('');
   const [helpOpen, setHelpOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsLinkRef = useRef<HTMLButtonElement>(null);
+  const settingsCloseRef = useRef<HTMLButtonElement>(null);
   const [livePane, setLivePane] = useState<LivePaneState | null>(null);
   const [mode, setMode] = useState<InteractMode>('interactive');
   const [linksOpen, setLinksOpen] = useState(false);
@@ -579,6 +587,38 @@ export function InteractView({
     window.addEventListener('pointerdown', onDown, true);
     return () => window.removeEventListener('pointerdown', onDown, true);
   }, [helpOpen]);
+
+  const closeSettings = useCallback((returnFocus: boolean) => {
+    setSettingsOpen(false);
+    if (returnFocus) {
+      window.requestAnimationFrame(() => {
+        settingsLinkRef.current?.focus({ preventScroll: true });
+      });
+    }
+  }, []);
+
+  const toggleSettings = useCallback(() => {
+    setSettingsOpen((open) => !open);
+  }, []);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target && target.closest('[data-interact-settings-wrap]')) return;
+      setSettingsOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    return () => window.removeEventListener('pointerdown', onDown, true);
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      settingsCloseRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [settingsOpen]);
 
   const currentEntry = entries[historyIndex] ?? null;
   const currentEntryRef = useRef<NavEntry | null>(currentEntry);
@@ -1675,6 +1715,10 @@ export function InteractView({
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (settingsOpen) {
+        closeSettings(true);
+        return;
+      }
       if (livePane) {
         moveLivePaneBack();
         return;
@@ -1691,7 +1735,7 @@ export function InteractView({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [phase, onClose, linksOpen, helpOpen, livePane, moveLivePaneBack]);
+  }, [phase, onClose, linksOpen, helpOpen, settingsOpen, closeSettings, livePane, moveLivePaneBack]);
 
   const handleReopen = useCallback(() => {
     if (!snapshot || !currentEntry) {
@@ -1799,7 +1843,52 @@ export function InteractView({
                 <Icon name="arrowLeft" size={13} />
                 <span>{backLabel}</span>
               </button>
+              <button
+                ref={settingsLinkRef}
+                type="button"
+                className={`interact-settings-link${settingsOpen ? ' is-active' : ''}`}
+                onClick={toggleSettings}
+                aria-expanded={settingsOpen}
+                aria-controls="interact-settings-panel"
+                data-interact-settings-toggle="true"
+                data-interact-settings-wrap="true"
+                title="Settings: Saving API calls"
+              >
+                Settings
+              </button>
             </div>
+            {settingsOpen ? (
+              <div
+                id="interact-settings-panel"
+                className="map-popover tools-popover interact-settings-popover"
+                role="dialog"
+                aria-label="Settings"
+                data-interact-settings-panel="true"
+                data-settings-panel="true"
+                data-interact-settings-wrap="true"
+              >
+                <div className="popover-head">
+                  <span className="eyebrow">Settings</span>
+                  <button
+                    ref={settingsCloseRef}
+                    type="button"
+                    className="popover-close"
+                    onClick={() => closeSettings(true)}
+                    aria-label="Close settings"
+                    data-interact-settings-close="true"
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+                <div className="popover-scroll">
+                  <SavingCallsSettings
+                    settings={settings}
+                    onSettingsChange={onSettingsChange}
+                    showRepackNote
+                  />
+                </div>
+              </div>
+            ) : null}
           </header>
           <div className="interact-start">
             <div className="interact-start-card">
@@ -1927,6 +2016,8 @@ export function InteractView({
         backLabel={backLabel}
         onClose={onClose}
         note={readerNote || 'Showing the static full-page reader instead of the running snapshot.'}
+        settings={settings}
+        onSettingsChange={onSettingsChange}
       />
     );
   }
@@ -1975,7 +2066,7 @@ export function InteractView({
             </button>
           </div>
         ) : null}
-        <header className="interact-bar" data-interact-bar="true">
+        <header className="interact-bar" data-interact-bar="true" data-interact-phase={phase}>
           <div className="interact-history" aria-label="Browsing history">
             <button
               type="button"
@@ -2239,6 +2330,51 @@ export function InteractView({
               <Icon name="arrowLeft" size={14} />
             </button>
           </div>
+          <button
+            ref={settingsLinkRef}
+            type="button"
+            className={`interact-settings-link${settingsOpen ? ' is-active' : ''}`}
+            onClick={toggleSettings}
+            aria-expanded={settingsOpen}
+            aria-controls="interact-settings-panel"
+            data-interact-settings-toggle="true"
+            data-interact-settings-wrap="true"
+            title="Settings: Saving API calls"
+          >
+            Settings
+          </button>
+          {settingsOpen ? (
+            <div
+              id="interact-settings-panel"
+              className="map-popover tools-popover interact-settings-popover"
+              role="dialog"
+              aria-label="Settings"
+              data-interact-settings-panel="true"
+              data-settings-panel="true"
+              data-interact-settings-wrap="true"
+            >
+              <div className="popover-head">
+                <span className="eyebrow">Settings</span>
+                <button
+                  ref={settingsCloseRef}
+                  type="button"
+                  className="popover-close"
+                  onClick={() => closeSettings(true)}
+                  aria-label="Close settings"
+                  data-interact-settings-close="true"
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+              <div className="popover-scroll">
+                <SavingCallsSettings
+                  settings={settings}
+                  onSettingsChange={onSettingsChange}
+                  showRepackNote
+                />
+              </div>
+            </div>
+          ) : null}
         </header>
 
         {phase === 'player' ? (

@@ -5849,3 +5849,160 @@ a.interact-icon-btn.is-pressed {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+/* ---- Interact Settings link and shared Saving API calls panel ------------ */
+
+.full-page-head {
+  position: relative;
+}
+
+button.interact-settings-link {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  margin: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--muted) 55%, transparent);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: background 0.1s ease, color 0.1s ease, text-decoration-color 0.1s ease;
+}
+
+button.interact-settings-link:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+  text-decoration-color: currentColor;
+}
+
+button.interact-settings-link.is-active {
+  background: var(--surface-2);
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration-color: currentColor;
+}
+
+button.interact-settings-link:not(:disabled):active,
+button.interact-settings-link.is-pressed {
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 600;
+  transform: none;
+  filter: none;
+  opacity: 1;
+  text-decoration-color: currentColor;
+}
+
+button.interact-settings-link:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button.interact-settings-link:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.interact-settings-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 8px;
+  bottom: auto;
+  z-index: 90;
+  width: min(372px, calc(100vw - 16px));
+  max-height: min(620px, calc(100dvh - 120px));
+}
+
+.interact-settings-popover .popover-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Saving API calls switches: flat fill, no border, clear press fill, key focus ring. */
+.settings-calls .setting-row {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.settings-calls .setting-switch {
+  border: 0;
+  background: color-mix(in srgb, var(--ink) 18%, var(--surface-3));
+  transition: background 0.12s ease;
+}
+
+.settings-calls .setting-input:checked + .setting-switch {
+  border: 0;
+  background: var(--ink);
+}
+
+.settings-calls .setting-row:active .setting-switch,
+.settings-calls .setting-row.is-pressed .setting-switch {
+  background: color-mix(in srgb, var(--ink) 52%, var(--surface-3));
+}
+
+.settings-calls .setting-row:active .setting-input:checked + .setting-switch,
+.settings-calls .setting-row.is-pressed .setting-input:checked + .setting-switch {
+  background: color-mix(in srgb, var(--ink) 72%, var(--paper));
+}
+
+.saving-calls-repack {
+  margin: -4px 0 0;
+}
+
+@media (max-width: 700px) {
+  .interact-settings-popover {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-height: calc(100dvh - 150px);
+  }
+}
+
+@media (max-width: 400px) {
+  .interact-icon-btn {
+    width: 21px;
+    height: 21px;
+  }
+
+  button.interact-settings-link {
+    padding: 0 4px;
+    font-size: 10px;
+  }
+}
+
+/* At 320 the player bar gets a clean second row so the address never shrinks away. */
+@media (max-width: 340px) {
+  .interact-bar[data-interact-phase="player"] {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .interact-bar[data-interact-phase="player"] .interact-settings-link {
+    order: 2;
+  }
+
+  .interact-bar[data-interact-phase="player"] .interact-actions {
+    order: 3;
+    flex: 1 0 100%;
+    justify-content: flex-end;
+  }
+
+  .interact-bar[data-interact-phase="player"] .interact-address-wrap {
+    flex: 1 1 0;
+  }
+}

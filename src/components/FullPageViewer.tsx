@@ -5,9 +5,10 @@ import { requestPage } from '../lib/api';
 import { getSessionCalls } from '../lib/callCounter';
 import { readTime } from '../lib/format';
 import { findSavedPageData } from '../lib/savedMap';
-import { readSettings } from '../lib/settings';
+import { readSettings, type AppSettings } from '../lib/settings';
 import { requestSnapshot } from '../lib/snapshot';
 import { Icon, Spinner } from './Icons';
+import { SavingCallsSettings } from './SavingCallsSettings';
 import { ScrollingPage } from './ScrollingPage';
 import { SnapshotScrollView } from './SnapshotScrollView';
 
@@ -21,6 +22,9 @@ interface FullPageViewerProps {
   backLabel?: string;
   onClose: () => void;
   onInteract?: (url: string, title?: string) => void;
+  /** Interact reader: show the same Settings panel as the Interact bar. */
+  settings?: AppSettings;
+  onSettingsChange?: (patch: Partial<AppSettings>) => void;
 }
 
 const ERROR_HEADINGS: Record<SnapshotErrorCode, string> = {
@@ -95,8 +99,13 @@ export function FullPageViewer({
   backLabel = 'Back to map',
   onClose,
   onInteract,
+  settings,
+  onSettingsChange,
 }: FullPageViewerProps) {
   const [status, setStatus] = useState<'loading' | 'ok' | 'error'>('loading');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsLinkRef = useRef<HTMLButtonElement>(null);
+  const settingsCloseRef = useRef<HTMLButtonElement>(null);
   const [data, setData] = useState<PageData | null>(null);
   const [snapshot, setSnapshot] = useState<PageSnapshot | null>(null);
   const [error, setError] = useState('');
@@ -210,16 +219,52 @@ export function FullPageViewer({
     closeRef.current?.focus({ preventScroll: true });
   }, []);
 
+  const closeSettings = useCallback((returnFocus: boolean) => {
+    setSettingsOpen(false);
+    if (returnFocus) {
+      window.requestAnimationFrame(() => {
+        settingsLinkRef.current?.focus({ preventScroll: true });
+      });
+    }
+  }, []);
+
+  const toggleSettings = useCallback(() => {
+    setSettingsOpen((open) => !open);
+  }, []);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target && target.closest('[data-interact-settings-wrap]')) return;
+      setSettingsOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    return () => window.removeEventListener('pointerdown', onDown, true);
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      settingsCloseRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [settingsOpen]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (settingsOpen) {
+        closeSettings(true);
+        return;
+      }
       onClose();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  }, [onClose, settingsOpen, closeSettings]);
 
   useEffect(() => {
     if (!effectiveSnapshot || status !== 'ok' || !snapshot || frameReady) return;
@@ -357,7 +402,54 @@ export function FullPageViewer({
               <Icon name="arrowLeft" size={13} />
               <span>{backLabel}</span>
             </button>
+            {settings && onSettingsChange ? (
+              <button
+                ref={settingsLinkRef}
+                type="button"
+                className={`interact-settings-link${settingsOpen ? ' is-active' : ''}`}
+                onClick={toggleSettings}
+                aria-expanded={settingsOpen}
+                aria-controls="interact-reader-settings-panel"
+                data-interact-settings-toggle="true"
+                data-interact-settings-wrap="true"
+                title="Settings: Saving API calls"
+              >
+                Settings
+              </button>
+            ) : null}
           </div>
+          {settings && onSettingsChange && settingsOpen ? (
+            <div
+              id="interact-reader-settings-panel"
+              className="map-popover tools-popover interact-settings-popover"
+              role="dialog"
+              aria-label="Settings"
+              data-interact-settings-panel="true"
+              data-settings-panel="true"
+              data-interact-settings-wrap="true"
+            >
+              <div className="popover-head">
+                <span className="eyebrow">Settings</span>
+                <button
+                  ref={settingsCloseRef}
+                  type="button"
+                  className="popover-close"
+                  onClick={() => closeSettings(true)}
+                  aria-label="Close settings"
+                  data-interact-settings-close="true"
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+              <div className="popover-scroll">
+                <SavingCallsSettings
+                  settings={settings}
+                  onSettingsChange={onSettingsChange}
+                  showRepackNote
+                />
+              </div>
+            </div>
+          ) : null}
         </header>
 
         <div

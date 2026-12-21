@@ -2781,6 +2781,8 @@ export default function App() {
           title={interactView.title}
           backLabel={interactView.origin === 'start' ? 'Back to start' : 'Back to map'}
           onClose={closeInteract}
+          settings={settings}
+          onSettingsChange={handleSettingsChange}
         />
       </Suspense>
     );
