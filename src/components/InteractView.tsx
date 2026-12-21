@@ -1825,6 +1825,20 @@ export function InteractView({
             </div>
             <div className="full-page-actions interact-actions">
               <button
+                ref={settingsLinkRef}
+                type="button"
+                className={`interact-icon-btn interact-settings-toggle${settingsOpen ? ' is-active' : ''}`}
+                onClick={toggleSettings}
+                aria-expanded={settingsOpen}
+                aria-controls="interact-settings-panel"
+                aria-label="Settings"
+                title="Settings: Saving API calls"
+                data-interact-settings-toggle="true"
+                data-interact-settings-wrap="true"
+              >
+                <Icon name="sliders" size={15} />
+              </button>
+              <button
                 type="button"
                 className="full-page-action is-primary"
                 onClick={onClose}
@@ -1842,19 +1856,6 @@ export function InteractView({
               >
                 <Icon name="arrowLeft" size={13} />
                 <span>{backLabel}</span>
-              </button>
-              <button
-                ref={settingsLinkRef}
-                type="button"
-                className={`interact-settings-link${settingsOpen ? ' is-active' : ''}`}
-                onClick={toggleSettings}
-                aria-expanded={settingsOpen}
-                aria-controls="interact-settings-panel"
-                data-interact-settings-toggle="true"
-                data-interact-settings-wrap="true"
-                title="Settings: Saving API calls"
-              >
-                Settings
               </button>
             </div>
             {settingsOpen ? (
@@ -2037,6 +2038,7 @@ export function InteractView({
       ? 'Live network blocked'
       : `${blockedCount}${blockedCount >= 20 ? '+' : ''} live ${blockedCount === 1 ? 'request' : 'requests'} blocked`;
   const readerAllowed = phase === 'error' && packError ? canUseReaderAfterError(packError.code) : false;
+  const playerActive = phase === 'player';
 
   return (
     <div
@@ -2093,13 +2095,14 @@ export function InteractView({
           </div>
           <div className="interact-address-wrap" data-interact-help-wrap="true">
             <form
+              id="interact-address-form"
               className={`interact-address${addressError ? ' has-error' : ''}`}
               onSubmit={handleAddressSubmit}
               noValidate
               title={addressError || shownUrl}
               data-interact-address-form="true"
             >
-              <Icon name="lock" size={11} />
+              <Icon name="lock" size={12} />
               <input
                 type="text"
                 className="full-page-url interact-address-input"
@@ -2124,28 +2127,29 @@ export function InteractView({
               <div className="interact-address-full" role="tooltip">
                 {addressError || shownUrl}
               </div>
-              <button
-                type="submit"
-                className="interact-icon-btn interact-address-fetch"
-                data-interact-fetch="true"
-                aria-label="Fetch and pack this page"
-                title="Fetch and pack this page"
-              >
-                <Icon name="arrowRight" size={12} />
-              </button>
-              <button
-                type="button"
-                className={`interact-icon-btn interact-help-btn${helpOpen ? ' is-active' : ''}`}
-                onClick={() => setHelpOpen((open) => !open)}
-                aria-expanded={helpOpen}
-                aria-controls="interact-help-popover"
-                data-interact-help-toggle="true"
-                aria-label="Pack details"
-                title="Pack details and warnings"
-              >
-                <span aria-hidden="true">?</span>
-              </button>
             </form>
+            <button
+              type="submit"
+              form="interact-address-form"
+              className="interact-icon-btn interact-address-fetch"
+              data-interact-fetch="true"
+              aria-label="Fetch and pack this page"
+              title="Fetch and pack this page"
+            >
+              <Icon name="arrowRight" size={15} />
+            </button>
+            <button
+              type="button"
+              className={`interact-icon-btn interact-help-btn${helpOpen ? ' is-active' : ''}`}
+              onClick={() => setHelpOpen((open) => !open)}
+              aria-expanded={helpOpen}
+              aria-controls="interact-help-popover"
+              data-interact-help-toggle="true"
+              aria-label="Pack details"
+              title="Pack details and warnings"
+            >
+              <Icon name="info" size={15} />
+            </button>
             {addressError ? (
               <p className="interact-address-error" role="alert" data-interact-address-error="true">
                 {addressError}
@@ -2216,86 +2220,111 @@ export function InteractView({
             ) : null}
           </div>
           <div className="interact-actions" role="toolbar" aria-label="Page controls">
-            {phase === 'player' ? (
-              <>
-                <button
-                  type="button"
-                  className={`interact-icon-btn interact-mode-toggle${mode === 'scroll' ? ' is-active' : ''}`}
-                  aria-pressed={mode === 'scroll'}
-                  onClick={() => setMode(mode === 'interactive' ? 'scroll' : 'interactive')}
-                  data-interact-mode-toggle="true"
-                  data-interact-mode-current={mode}
-                  aria-label={
-                    mode === 'interactive'
-                      ? 'Interactive mode on. Switch to Just scroll'
-                      : 'Just scroll mode on. Switch to Interactive'
-                  }
-                  title={
-                    mode === 'interactive'
-                      ? 'Interactive mode: links and controls work. Click for Just scroll'
-                      : 'Just scroll mode: clicks do nothing. Click for Interactive'
-                  }
-                >
-                  <Icon name={mode === 'interactive' ? 'play' : 'scroll'} size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="interact-icon-btn"
-                  onClick={handleReopen}
-                  data-interact-reopen="true"
-                  aria-label="Reopen snapshot"
-                  title="Reopen: reload the packed snapshot without using the network"
-                >
-                  <Icon name="retry" size={14} />
-                </button>
-                <button
-                  type="button"
-                  className={`interact-icon-btn interact-pack-toggle${appPackActive ? ' is-active' : ''}`}
-                  onClick={handleTogglePackMode}
-                  disabled={appPackActive}
-                  aria-disabled={appPackActive}
-                  aria-pressed={appPackActive}
-                  data-interact-pack-mode={activePackMode}
-                  data-interact-pack-toggle="true"
-                  data-interact-pack-disabled={appPackActive ? 'true' : 'false'}
-                  aria-label={appPackActive ? 'App Pack active, already packed as an App Pack' : 'Pack as App Pack'}
-                  title={appPackActive ? 'This page is already packed as an App Pack' : 'App Pack: pack this page with app files and runtime capture'}
-                >
-                  <Icon name="globe" size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="interact-icon-btn"
-                  onClick={handleRepack}
-                  data-interact-repack="true"
-                  aria-label="Repack page"
-                  title="Repack: fetch and pack this page again"
-                >
-                  <Icon name="loader" size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="interact-icon-btn"
-                  onClick={handleUseStaticReader}
-                  data-interact-static="true"
-                  aria-label="Open static reader"
-                  title="Reader: show the static full-page reader instead of the running snapshot"
-                >
-                  <Icon name="scroll" size={14} />
-                </button>
-                <a
-                  className="interact-icon-btn"
-                  href={shownUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-interact-open-live="true"
-                  aria-label="Open live page in a new tab"
-                  title="Open live page in a new tab"
-                >
-                  <Icon name="external" size={14} />
-                </a>
-              </>
-            ) : null}
+            <button
+              type="button"
+              className={`interact-icon-btn interact-mode-toggle${playerActive && mode === 'scroll' ? ' is-active' : ''}`}
+              aria-pressed={playerActive && mode === 'scroll'}
+              disabled={!playerActive}
+              onClick={() => setMode(mode === 'interactive' ? 'scroll' : 'interactive')}
+              data-interact-mode-toggle="true"
+              data-interact-mode-current={mode}
+              aria-label={
+                mode === 'interactive'
+                  ? 'Interactive mode on. Switch to Just scroll'
+                  : 'Just scroll mode on. Switch to Interactive'
+              }
+              title={
+                mode === 'interactive'
+                  ? 'Interactive mode: links and controls work. Click for Just scroll'
+                  : 'Just scroll mode: clicks do nothing. Click for Interactive'
+              }
+            >
+              <Icon name={mode === 'interactive' ? 'play' : 'scroll'} size={15} />
+            </button>
+            <button
+              type="button"
+              className="interact-icon-btn"
+              disabled={!playerActive}
+              onClick={handleReopen}
+              data-interact-reopen="true"
+              aria-label="Reopen snapshot"
+              title="Reopen: reload the packed snapshot without using the network"
+            >
+              <Icon name="retry" size={15} />
+            </button>
+            <button
+              type="button"
+              className={`interact-icon-btn interact-pack-toggle${playerActive && appPackActive ? ' is-active' : ''}`}
+              onClick={handleTogglePackMode}
+              disabled={!playerActive || appPackActive}
+              aria-disabled={!playerActive || appPackActive}
+              aria-pressed={playerActive && appPackActive}
+              data-interact-pack-mode={activePackMode}
+              data-interact-pack-toggle="true"
+              data-interact-pack-disabled={appPackActive ? 'true' : 'false'}
+              aria-label={
+                !playerActive
+                  ? 'Pack as App Pack'
+                  : appPackActive
+                    ? 'App Pack active, already packed as an App Pack'
+                    : 'Pack as App Pack'
+              }
+              title={
+                !playerActive
+                  ? 'App Pack: pack this page with app files and runtime capture'
+                  : appPackActive
+                    ? 'This page is already packed as an App Pack'
+                    : 'App Pack: pack this page with app files and runtime capture'
+              }
+            >
+              <Icon name="globe" size={15} />
+            </button>
+            <button
+              type="button"
+              className="interact-icon-btn"
+              disabled={!playerActive}
+              onClick={handleRepack}
+              data-interact-repack="true"
+              aria-label="Repack page"
+              title="Repack: fetch and pack this page again"
+            >
+              <Icon name="loader" size={15} />
+            </button>
+            <button
+              type="button"
+              className="interact-icon-btn"
+              disabled={!playerActive}
+              onClick={handleUseStaticReader}
+              data-interact-static="true"
+              aria-label="Open static reader"
+              title="Reader: show the static full-page reader instead of the running snapshot"
+            >
+              <Icon name="scroll" size={15} />
+            </button>
+            {playerActive ? (
+              <a
+                className="interact-icon-btn"
+                href={shownUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-interact-open-live="true"
+                aria-label="Open live page in a new tab"
+                title="Open live page in a new tab"
+              >
+                <Icon name="external" size={15} />
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="interact-icon-btn"
+                disabled
+                data-interact-open-live-disabled="true"
+                aria-label="Open live page in a new tab"
+                title="Open live page in a new tab"
+              >
+                <Icon name="external" size={15} />
+              </button>
+            )}
             <button
               type="button"
               className={`interact-icon-btn interact-links-toggle${linksOpen ? ' is-active' : ''}`}
@@ -2306,14 +2335,28 @@ export function InteractView({
               title="Links: show all links going out from this page"
               data-interact-links-toggle="true"
             >
-              <Icon name="list" size={14} />
+              <Icon name="list" size={15} />
               <span className="interact-links-count" data-interact-links-count={links.length}>
                 {formatNumber(links.length)}
               </span>
             </button>
             <button
+              ref={settingsLinkRef}
               type="button"
-              className="interact-icon-btn is-primary"
+              className={`interact-icon-btn interact-settings-toggle${settingsOpen ? ' is-active' : ''}`}
+              onClick={toggleSettings}
+              aria-expanded={settingsOpen}
+              aria-controls="interact-settings-panel"
+              aria-label="Settings"
+              title="Settings: Saving API calls"
+              data-interact-settings-toggle="true"
+              data-interact-settings-wrap="true"
+            >
+              <Icon name="sliders" size={15} />
+            </button>
+            <button
+              type="button"
+              className="interact-icon-btn"
               onClick={onClose}
               data-interact-close="true"
               aria-label={
@@ -2327,22 +2370,9 @@ export function InteractView({
                   : 'Close Interact (Esc)'
               }
             >
-              <Icon name="arrowLeft" size={14} />
+              <Icon name="arrowLeft" size={15} />
             </button>
           </div>
-          <button
-            ref={settingsLinkRef}
-            type="button"
-            className={`interact-settings-link${settingsOpen ? ' is-active' : ''}`}
-            onClick={toggleSettings}
-            aria-expanded={settingsOpen}
-            aria-controls="interact-settings-panel"
-            data-interact-settings-toggle="true"
-            data-interact-settings-wrap="true"
-            title="Settings: Saving API calls"
-          >
-            Settings
-          </button>
           {settingsOpen ? (
             <div
               id="interact-settings-panel"

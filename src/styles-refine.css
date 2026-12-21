@@ -5850,72 +5850,204 @@ a.interact-icon-btn.is-pressed {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- Interact Settings link and shared Saving API calls panel ------------ */
+/* ---- Interact icon row, Settings icon and shared panel ------------------ */
 
 .full-page-head {
   position: relative;
 }
 
-button.interact-settings-link {
+.interact-icon-btn {
   appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 26px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   margin: 0;
-  padding: 0 6px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 8px;
   background: transparent;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 10.5px;
-  font-weight: 500;
-  letter-spacing: 0;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
   line-height: 1;
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 2px;
-  text-decoration-color: color-mix(in srgb, var(--muted) 55%, transparent);
-  white-space: nowrap;
+  text-decoration: none;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
-  transition: background 0.1s ease, color 0.1s ease, text-decoration-color 0.1s ease;
+  transition: background 0.1s ease, color 0.1s ease;
 }
 
-button.interact-settings-link:hover {
+.interact-icon-btn svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.interact-icon-btn:hover:not(:disabled) {
   background: var(--surface-2);
   color: var(--ink);
-  text-decoration-color: currentColor;
 }
 
-button.interact-settings-link.is-active {
+.interact-icon-btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.interact-icon-btn.is-active {
   background: var(--surface-2);
   color: var(--ink);
-  font-weight: 600;
-  text-decoration-color: currentColor;
 }
 
-button.interact-settings-link:not(:disabled):active,
-button.interact-settings-link.is-pressed {
-  background: var(--ink);
-  color: var(--paper);
-  font-weight: 600;
-  transform: none;
-  filter: none;
-  opacity: 1;
-  text-decoration-color: currentColor;
-}
-
-button.interact-settings-link:focus:not(:focus-visible) {
+.interact-icon-btn:focus:not(:focus-visible) {
   outline: none;
 }
 
-button.interact-settings-link:focus-visible {
+.interact-icon-btn:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
+
+button.interact-icon-btn:not(:disabled):active,
+button.interact-icon-btn.is-pressed,
+a.interact-icon-btn:active,
+a.interact-icon-btn.is-pressed {
+  background: var(--ink);
+  color: var(--paper);
+  transform: none;
+  filter: none;
+  opacity: 1;
+  transition-duration: 0ms;
+}
+
+.interact-bar {
+  --ib-size: 30px;
+  --ib-icon: 15px;
+  --ib-gap: 4px;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--ib-gap);
+  padding: 5px 8px;
+}
+
+.interact-history,
+.interact-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ib-gap);
+  flex: none;
+}
+
+.interact-address-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--ib-gap);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.interact-bar .interact-icon-btn {
+  width: var(--ib-size);
+  height: var(--ib-size);
+  border-radius: 8px;
+}
+
+.interact-bar .interact-icon-btn svg {
+  width: var(--ib-icon);
+  height: var(--ib-icon);
+}
+
+.interact-bar .interact-icon-btn.interact-address-fetch,
+.interact-bar .interact-icon-btn.interact-help-btn {
+  width: var(--ib-size);
+  height: var(--ib-size);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 14px;
+}
+
+.interact-bar .interact-icon-btn.interact-address-fetch:hover:not(:disabled),
+.interact-bar .interact-icon-btn.interact-help-btn:hover:not(:disabled),
+.interact-bar .interact-icon-btn.interact-help-btn.is-active {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.interact-bar .interact-icon-btn.interact-address-fetch:not(:disabled):active,
+.interact-bar .interact-icon-btn.interact-help-btn:not(:disabled):active {
+  background: var(--ink);
+  color: var(--paper);
+  transform: none;
+  filter: none;
+  opacity: 1;
+}
+
+.interact-bar .interact-address {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+.interact-bar .interact-address > svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.interact-bar .interact-address .full-page-url {
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.interact-bar .interact-address-input {
+  height: 100%;
+  min-width: 0;
+}
+
+.interact-bar .interact-mode-toggle.is-active,
+.interact-bar .interact-mode-toggle.is-active:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.interact-bar .interact-mode-toggle.is-active:not(:disabled):active {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.interact-links-count {
+  top: -2px;
+  right: -2px;
+}
+
+.full-page-actions .interact-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+}
+
+.full-page-actions .interact-icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---- Interact Settings panel -------------------------------------------- */
 
 .interact-settings-popover {
   position: absolute;
@@ -5965,6 +6097,19 @@ button.interact-settings-link:focus-visible {
 }
 
 @media (max-width: 700px) {
+  .interact-bar {
+    --ib-size: 26px;
+    --ib-icon: 14px;
+    --ib-gap: 3px;
+    padding: 4px 6px;
+  }
+
+  .interact-bar .interact-address {
+    height: 28px;
+    padding: 0 8px;
+    gap: 4px;
+  }
+
   .interact-settings-popover {
     left: 8px;
     right: 8px;
@@ -5973,36 +6118,76 @@ button.interact-settings-link:focus-visible {
   }
 }
 
-@media (max-width: 400px) {
-  .interact-icon-btn {
-    width: 21px;
-    height: 21px;
+@media (max-width: 520px) {
+  .interact-bar {
+    --ib-size: 24px;
+    --ib-icon: 13px;
+    --ib-gap: 2px;
+    padding: 4px 4px;
   }
 
-  button.interact-settings-link {
-    padding: 0 4px;
-    font-size: 10px;
+  .interact-bar .interact-address {
+    height: 28px;
+    padding: 0 8px;
+    gap: 4px;
   }
 }
 
-/* At 320 the player bar gets a clean second row so the address never shrinks away. */
+@media (max-width: 400px) {
+  .interact-bar {
+    --ib-size: 22px;
+    --ib-icon: 13px;
+    --ib-gap: 2px;
+    padding: 4px 4px;
+  }
+
+  .interact-bar .interact-forward-btn {
+    display: none;
+  }
+
+  .interact-bar .interact-address {
+    height: 26px;
+    padding: 0 7px;
+    gap: 0;
+  }
+
+  .interact-bar .interact-address > svg {
+    display: none;
+  }
+
+  .interact-bar .interact-address .full-page-url {
+    font-size: 10.5px;
+  }
+
+  .interact-bar .interact-links-count {
+    top: -2px;
+    right: -2px;
+    min-width: 13px;
+    height: 13px;
+    padding: 0 2px;
+    font-size: 7.5px;
+  }
+
+  .full-page-actions .interact-icon-btn {
+    width: 30px;
+    height: 30px;
+  }
+}
+
+/* At 320 the icon row wraps evenly: address bar first, then all icons centred. */
 @media (max-width: 340px) {
-  .interact-bar[data-interact-phase="player"] {
+  .interact-bar {
     flex-wrap: wrap;
     row-gap: 4px;
   }
 
-  .interact-bar[data-interact-phase="player"] .interact-settings-link {
-    order: 2;
-  }
-
-  .interact-bar[data-interact-phase="player"] .interact-actions {
+  .interact-bar .interact-actions {
     order: 3;
     flex: 1 0 100%;
-    justify-content: flex-end;
+    justify-content: center;
   }
 
-  .interact-bar[data-interact-phase="player"] .interact-address-wrap {
+  .interact-bar .interact-address-wrap {
     flex: 1 1 0;
   }
 }

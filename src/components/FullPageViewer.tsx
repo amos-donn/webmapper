@@ -386,6 +386,22 @@ export function FullPageViewer({
               <span>Open page</span>
               <Icon name="external" size={12} />
             </a>
+            {settings && onSettingsChange ? (
+              <button
+                ref={settingsLinkRef}
+                type="button"
+                className={`interact-icon-btn interact-settings-toggle${settingsOpen ? ' is-active' : ''}`}
+                onClick={toggleSettings}
+                aria-expanded={settingsOpen}
+                aria-controls="interact-reader-settings-panel"
+                aria-label="Settings"
+                title="Settings: Saving API calls"
+                data-interact-settings-toggle="true"
+                data-interact-settings-wrap="true"
+              >
+                <Icon name="sliders" size={15} />
+              </button>
+            ) : null}
             <button
               ref={closeRef}
               type="button"
@@ -402,21 +418,6 @@ export function FullPageViewer({
               <Icon name="arrowLeft" size={13} />
               <span>{backLabel}</span>
             </button>
-            {settings && onSettingsChange ? (
-              <button
-                ref={settingsLinkRef}
-                type="button"
-                className={`interact-settings-link${settingsOpen ? ' is-active' : ''}`}
-                onClick={toggleSettings}
-                aria-expanded={settingsOpen}
-                aria-controls="interact-reader-settings-panel"
-                data-interact-settings-toggle="true"
-                data-interact-settings-wrap="true"
-                title="Settings: Saving API calls"
-              >
-                Settings
-              </button>
-            ) : null}
           </div>
           {settings && onSettingsChange && settingsOpen ? (
             <div
